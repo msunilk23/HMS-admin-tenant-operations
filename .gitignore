@@ -186,3 +186,6 @@ vite.config.js.timestamp-*
 vite.config.ts.timestamp-*
 infra/integration_master_key.local
 logs/
+
+# Local scratch prompt file
+temp.md
