@@ -1,0 +1,308 @@
+# HMS Implementation Backlog
+
+Programme start: Mon 30 Nov 2026. Week numbers below count from that date.
+Track A = HMS gaps and features (MocDoc replacement). Track B = home service (starts week 3).
+
+How to use: ask Claude Code for **one task ID at a time** (see `CLAUDE.md`). Tick the box when the
+pull request is merged. "Gap n" refers to the architecture review findings.
+
+Gates: G1 Fri 11 Dec (A-01..A-08) · G2 Fri 15 Jan (A-09..A-23) · G3 pilot Mon 18 Jan ·
+G4 cutover Fri 5 Feb (+A-24, A-25) · G5 home service live Fri 26 Feb · G6 Fri 5 Mar (A-26..A-35).
+
+---
+
+## Track A — Foundations (weeks 1–2, gate G1)
+
+### [ ] A-01 Secure kiosk and display WebSocket access — week 1 — P0 security
+**Goal:** No unauthenticated client can subscribe to tenant event channels.
+**Context:** `backend/app/websocket/router.py` accepts `token == "kiosk"` for both `queue:update` and
+`pos:payment`. `pos:payment` events carry patient name, UHID and amount. JWT path does not check token type.
+**Scope:**
+- Add a per-device kiosk credential (table of kiosk devices per tenant: id, name, hashed secret,
+  allowed channels, is_active, last_seen). Admin endpoints to create (show secret once), list, revoke.
+- `pos:payment` requires a valid kiosk credential or a staff access token for that tenant.
+- `queue:update` requires the tenant display token, a kiosk credential, or a staff access token.
+- Reject refresh tokens (`type != "access"`) on WebSocket.
+- Update the frontend POS/kiosk page to use the device credential.
+**Acceptance criteria (tests):**
+- `token=kiosk` is refused on every channel.
+- A revoked kiosk credential is refused; an active one connects only to its allowed channels.
+- A refresh token is refused; an access token for another tenant is refused.
+**Out of scope:** redesigning payment kiosk UX.
+
+### [ ] A-02 Move startup DDL into Alembic — week 1
+**Goal:** Alembic is the only way the schema changes.
+**Context:** `db/engine.py:init_db()` and `scripts/ensure_schema.py` add columns and indexes at startup;
+`entrypoint.sh` runs both.
+**Scope:** Write Alembic migration(s) that create everything those scripts add, idempotently for existing
+databases. Remove the DDL from `init_db()` and delete `ensure_schema.py` from the entrypoint.
+**Acceptance criteria:**
+- Fresh database: `alembic upgrade head` alone produces the same schema as before (compare with a schema
+  dump in a test or CI step).
+- Existing staging database upgrades without error.
+- CI "all tenant schemas at sole head" check still passes.
+
+### [ ] A-03 Transactional outbox — week 1
+**Goal:** Every business event is recorded durably in the same transaction as the change.
+**Scope:**
+- Tenant table `outbox_events`: id, event_type, aggregate_type, aggregate_id, payload (JSONB),
+  created_at, available_at, attempts, last_error, processed_at, status (pending|processing|done|dead).
+- Helper `emit_event(session, event_type, aggregate, payload)` — adds a row, never commits.
+- Emit from: appointment booked / rescheduled / cancelled / checked in; visit closed; invoice paid.
+- Keep the existing WebSocket broadcasts.
+**Acceptance criteria:**
+- Booking writes exactly one `appointment.booked` event; a rolled-back booking writes none.
+- Payload contains IDs only plus non-sensitive fields (no phone, no name).
+
+### [ ] A-04 Worker process — weeks 1–2 — depends A-03
+**Goal:** All background work runs outside the API process.
+**Scope:**
+- `app/worker/` entry point (`python -m app.worker`) and a `worker` service in `infra/docker-compose.yml`.
+- Outbox consumer: polls each active tenant schema, claims rows with `FOR UPDATE SKIP LOCKED`, dispatches
+  to registered handlers, retries with exponential backoff, marks `dead` after N attempts.
+- Simple scheduler for periodic jobs (cron-like, tenant-aware).
+- Move `routing_expiry_loop` from `main.py` lifespan into the worker.
+**Acceptance criteria:**
+- Two worker instances never process the same event twice (test with concurrent claims).
+- A handler that raises is retried, then marked dead with the error recorded.
+- API container starts no background loops.
+
+### [ ] A-05 Notification service on MSG91 — week 2 — depends A-04
+**Goal:** All patient messages go through MSG91 with delivery tracking and SMS fallback.
+**Context:** `core/sms.py` sends via synchronous Twilio inside async handlers (gap 1). MSG91 adapter
+(`integrations/msg91.py`) supports one SMS template and no WhatsApp (gap 4).
+**Scope:**
+- Template registry (tenant table + admin API): `template_key` (e.g. `appt_confirmed`, `appt_reminder`,
+  `doctor_delayed`, `doctor_unavailable`, `appt_rescheduled`, `appt_cancelled`, `otp`, `home_visit_*`),
+  channel, MSG91 template/flow ID, WhatsApp template name, ordered variable names, language.
+- Extend the MSG91 adapter: WhatsApp template send (with quick-reply buttons) and SMS flow send by template.
+- `notifications` table: appointment_id/patient_id, template_key, channel, status
+  (queued|sent|delivered|read|failed), provider_message_id, error, timestamps.
+- `send_notification(patient, template_key, variables, channels=["whatsapp","sms"])` enqueues via the outbox;
+  the worker sends WhatsApp first and falls back to SMS when WhatsApp fails or is undelivered after a
+  configurable delay.
+- Webhook endpoint for MSG91 delivery reports and inbound replies (signed/secret-verified, tenant resolved
+  from route), updating `notifications` and emitting `notification.reply_received`.
+- Replace Twilio usage for patient messages (booking confirmation, welcome, prescription) with templates.
+  Staff credential messages may stay on the existing path for now but must not block the event loop.
+**Acceptance criteria:**
+- Booking produces a queued notification; worker sends it via a mocked MSG91 client.
+- WhatsApp failure triggers SMS fallback once; no duplicate SMS on retry.
+- Delivery webhook updates status; unknown/invalid signature is rejected.
+- No synchronous HTTP call remains in any `async def` route (grep test or lint rule).
+
+### [ ] A-06 Facilities master — week 1 — depends A-02
+**Scope:** Tenant table `facilities` (id, code, name, address, timezone, is_active). Migrate existing
+`facility_id` values to a default facility row and add FKs where the column exists. Add `facility_id` to
+`doctor_schedules` and `appointments`. Admin CRUD API.
+**Acceptance criteria:** availability can be filtered by facility; existing data belongs to the default
+facility after migration; tests for both.
+
+### [ ] A-07 Appointment model extension — week 2 — depends A-06
+**Scope:**
+- New columns: `channel` (desk|phone|web|app|home), `appt_type` (opd|walkin|home|tele), `facility_id`,
+  `status` adds `held`, `hold_expires_at`, `original_slot_time`, `expected_time`, `disruption_id`,
+  `cancel_reason`, `cancelled_by`, `cancelled_at`, `slot_kind` (slot|overflow).
+- Data migration: map old `type` (walkin|phone|online) to channel/type.
+- Remove duplicated slot logic in `api/v1/appointments.py` (`_doctor_slot_times`, `_slot_generator`) in
+  favour of `services/doctor_availability_service.py`.
+- Fix N+1 in list (batch-load patients and doctors).
+- Status history table `appointment_status_history` (from, to, actor, reason, at).
+**Acceptance criteria:** existing appointment tests pass unchanged; new fields round-trip through API;
+list of 200 appointments issues a constant number of queries.
+
+### [ ] A-08 Public and field API foundation — week 2 — depends A-05
+**Scope:**
+- Router groups `/api/public/v1/{tenant_slug}/...` and `/api/field/v1/...`; tenant resolved from slug
+  (public) or token (field); add `slug` to tenants.
+- Patient auth: `POST otp/send`, `POST otp/verify` via MSG91 → short-lived patient access token
+  (`role=patient`, `patient_ids` the phone may act for) + refresh token. Phone with several patients
+  (family) returns the list to choose from.
+- Field-staff auth: `role=field_staff` users with device binding (device id registered at first login).
+- Rate limiting (Redis): OTP send per phone and per IP; verify attempts; general per-IP limit on public routes.
+- Middleware: patient/field tokens are rejected on `/api/v1/*`; staff tokens rejected on public routes.
+**Acceptance criteria:** tests for OTP flow (mocked MSG91), rate-limit lockout, cross-route token rejection,
+tenant slug isolation.
+
+## Track A — Appointments (weeks 3–4)
+
+### [ ] A-09 Walk-ins through appointments with overflow — week 3 — depends A-07
+**Scope:**
+- `overflow_capacity` per schedule session.
+- Walk-in registration (reception visit/queue flow) creates an appointment `appt_type=walkin`: takes the
+  next free slot in the current session if any (`slot_kind=slot`), else uses overflow (`slot_kind=overflow`);
+  refuse with a clear message when both are full (with supervisor override + reason).
+- Online availability excludes slots consumed by walk-ins.
+**Acceptance criteria:** walk-in consumes a free slot; with none left it uses overflow; overflow full →
+refused; override recorded; concurrent walk-ins never exceed slot + overflow capacity.
+
+### [ ] A-10 Appointment lifecycle completion — week 3 — depends A-05, A-07
+**Scope:** no-show endpoint; worker job marks past-day unattended appointments `no_show`;
+`ConsultationCompletionService` marks the linked appointment `completed`; reschedule and cancel send
+templates; every transition writes status history and an outbox event.
+**Acceptance criteria:** each terminal state reachable and tested; illegal transitions refused.
+
+### [ ] A-11 Holds, confirmations and reminders — week 3 — depends A-05, A-07
+**Scope:** `hold` → `confirm` flow with `hold_expires_at` (default 5 min); worker releases expired holds;
+reminders day before (configurable time) and 2 h before; no reminder for cancelled/checked-in.
+**Acceptance criteria:** held slot unavailable to others until expiry; expired hold frees capacity;
+reminders scheduled and skipped correctly.
+
+### [ ] A-12 Doctor disruption handling — week 4 — depends A-10
+**Scope:**
+- `schedule_disruptions` (doctor, facility, type delay|block|leave, start/end, delay_minutes, reason_internal,
+  created_by, cancelled_at). Block/leave also create schedule exceptions.
+- Impact preview endpoint: affected appointments split by checked-in / not arrived.
+- Apply: delay → update `expected_time`, send `doctor_delayed`; block/leave → mark affected, send
+  `doctor_unavailable` with buttons (reschedule / other doctor / cancel); bulk actions for staff.
+- Handle `notification.reply_received`: reschedule to next free slot, move to chosen doctor, or cancel.
+- Throttle: max one delay message per patient per 30 min unless time moves ≥ 15 min.
+- Undo disruption → "doctor available" message.
+- Front desk screen in React.
+**Acceptance criteria:** tests for each type, throttle, reply handling, undo; checked-in patients not messaged.
+
+## Track A — Billing (weeks 3–6)
+
+### [ ] A-13 Service/tariff master and rate plans — week 3
+**Scope:** `services` (code, name, category consultation|lab|procedure|package|pharmacy, SAC/HSN,
+GST rate, is_active); `rate_plans` (general, corporate, staff, senior, insurance…); `service_prices`
+(service × rate plan × facility, effective dates). Patient/visit carries a rate plan. Consultation fee and
+lab prices read from tariff (migrate existing doctor fee and lab price into services).
+**Acceptance criteria:** price lookup by plan and date; fallback to general plan; migration preserves current prices.
+
+### [ ] A-14 Consolidated visit bill and GST lines — week 4 — depends A-13
+**Scope:** invoice lines as a table (`invoice_lines`: service, qty, rate, discount, taxable value, GST rate,
+CGST, SGST, IGST, HSN/SAC, source ref) instead of JSON; one open bill per visit aggregating consultation,
+lab, procedure and pharmacy lines (pharmacy may still issue a separate retail invoice when sold without a
+visit); invoice PDF shows GST breakup. All money as Decimal.
+**Acceptance criteria:** totals and tax rounding tested; existing invoices migrated to lines; PDF snapshot test.
+
+### [ ] A-15 Discount approval, cancellation, credit notes — week 5 — depends A-14
+**Scope:** discount limits per role (% and amount); above limit requires approver (request/approve flow);
+bill cancellation with reason and approver; credit notes against paid bills linked to refunds.
+**Acceptance criteria:** over-limit blocked without approval; cancelled bill immutable with audit; credit note totals reconcile.
+
+### [ ] A-16 Shift and day-end cash closing — week 5 — depends A-14
+**Scope:** cashier shift open/close; collections by user and payment mode; counted vs system totals with
+variance and remarks; day-end report per facility; reopen requires admin.
+**Acceptance criteria:** totals match payments in shift; payments blocked on closed shift.
+
+## Track A — OPD, pharmacy, reports (weeks 5–6)
+
+### [ ] A-17 Patient allergies and follow-up rules — week 5 — depends A-07
+**Scope:** `patient_allergies` (allergen, type drug|food|other, reaction, severity, recorded_by); migrate from
+vitals text where structured; banner on nurse, doctor, pharmacy screens. Follow-up: per-doctor free
+follow-up window (days, count); check-in applies it automatically; "book follow-up" from consultation using
+`follow_up_date`.
+**Acceptance criteria:** banner data exposed on visit APIs; free follow-up applied within window only.
+
+### [ ] A-18 Referrals — week 6 — depends A-17
+**Scope:** internal referral/cross-consult creates a linked appointment (same day or later) with referral note;
+external referral letter PDF.
+**Acceptance criteria:** referral visible to receiving doctor; letter PDF generated.
+
+### [ ] A-19 Schedule H/H1/X register — week 6
+**Scope:** report from dispensing data for products with schedule category H, H1, X: date, patient, prescriber,
+product, batch, quantity; filter by date range; print/PDF/CSV.
+**Acceptance criteria:** only scheduled products included; matches dispense records in test data.
+
+### [ ] A-20 MIS reports — week 6 — depends A-16
+**Scope:** OPD census (new/repeat, by department, doctor, channel), revenue by department/doctor/service,
+collections by mode, appointment no-show rate.
+**Acceptance criteria:** report totals equal sums of underlying test records.
+
+## Track A — Migration and go-live (weeks 6–7)
+
+### [ ] A-21 UHID series and Aadhaar encryption — week 6 — depends A-02
+**Scope:** UHID generation from a PostgreSQL sequence continuing the MocDoc series format (format configurable
+per tenant; confirm the MocDoc format and that it fits `String(20)`); `legacy_uhid` column + index; Aadhaar
+optional, encrypted at rest (use the integration master-key mechanism), `aadhaar_last4` for display/search;
+migrate existing values.
+**Acceptance criteria:** concurrent registrations get unique sequential UHIDs; Aadhaar not readable in DB;
+search by last 4 works.
+
+### [ ] A-22 MocDoc import — weeks 6–7 — depends A-21
+**Scope:** import scripts (CSV/Excel from MocDoc export): patients (keep MocDoc UHID), doctors, schedules,
+future appointments, pharmacy opening stock by batch. Dedup report (phone + name + DOB). `--dry-run` mode
+producing an error and duplicate report; idempotent re-runs.
+**Acceptance criteria:** dry run on sample export → report; second run creates no duplicates.
+
+### [ ] A-23 UAT readiness and hardening — week 7
+**Scope:** fix UAT defects; security review of A-01..A-22; daily off-server PostgreSQL backups and a tested
+restore; health checks and error monitoring for API and worker; runbook for go-live and rollback.
+**Acceptance criteria:** restore test documented; UAT sign-off.
+
+## Track A — Website (weeks 8–9)
+
+### [ ] A-24 Public booking API — weeks 8–9 — depends A-08, A-11
+**Scope:** departments/doctors list, cached availability (short TTL, invalidated by outbox events), hold,
+confirm, my appointments, reschedule/cancel within policy, self-service link for disruption messages,
+Razorpay prepaid option using existing webhook flow.
+**Acceptance criteria:** end-to-end test hold → OTP → confirm → visible at front desk; rate limits enforced.
+
+### [ ] A-25 Website integration — week 9 — depends A-24
+Website team integrates; API docs and test tenant provided. Done when online bookings appear live at the front desk.
+
+## Track A — Should items (weeks 10–14)
+
+- [ ] **A-26** Drug–allergy and drug–drug interaction warnings at prescribing; override reason recorded.
+- [ ] **A-27** Medical certificates (sick leave, fitness) and consent forms; PDF, stored per visit.
+- [ ] **A-28** Specialty templates and doctor favourites (Rx sets, diagnoses, order sets).
+- [ ] **A-29** Minor procedure orders billed via tariff.
+- [ ] **A-30** Insurance/TPA (pre-auth, claim status, co-pay split) and corporate credit with monthly statements.
+- [ ] **A-31** Health check packages (booked and billed as one item, components tracked).
+- [ ] **A-32** Doctor revenue share rules and monthly payout report.
+- [ ] **A-33** Accounting export to Tally (day book, sales, receipts).
+- [ ] **A-34** Barcode scanning at GRN and dispensing; reorder level → suggested purchase order.
+- [ ] **A-35** ABDM: ABHA creation/linking and Scan & Share registration (sandbox first).
+- [ ] **A-36** Zoho CRM sync consumer on the outbox + backfill (after contract).
+
+Each needs its own acceptance criteria written before it starts; ask for them as a planning step.
+
+---
+
+## Track B — Home service (starts week 3)
+
+### [ ] B-00 Accounts and keys — week 1 — Ops
+Google Play and Apple developer accounts in the hospital's name (Apple organisation enrolment needs a D-U-N-S
+number), maps API key (Google Maps or Mappls), MSG91 templates for home-visit messages.
+
+### [ ] B-01 Home service data model — week 3 — depends A-07, A-13
+`home_services` (linked to tariff services), `home_zones` (pincode list), `home_windows`
+(zone × date × start/end × capacity), `home_visits` (appointment_id, address, geo, window, assigned staff,
+status). Booking a window decrements capacity under a row lock.
+**Acceptance:** concurrent bookings never exceed capacity; unserviceable pincode refused.
+
+### [ ] B-02 Assignment and field API — week 4 — depends B-01, A-08
+Status flow assigned → started → arrived → in_service → completed (+ cancelled, failed); field endpoints:
+my visits today, update status, add notes/photos, record payment collected. Arrival verified by patient OTP
+or geofence.
+**Acceptance:** staff see only their visits; illegal transitions refused; each transition emits an outbox event.
+
+### [ ] B-03 Location tracking — week 5 — depends B-02
+Location pings accepted only while a visit is `started`; stored per visit; retention job (e.g. 90 days);
+live position pushed to the customer's channel only for their own visit.
+**Acceptance:** pings refused outside a trip; customer cannot subscribe to other visits.
+
+### [ ] B-04 Dispatcher screens (React) — weeks 5–6 — depends B-02, B-03
+Map of staff and visits, unassigned list by zone/window, assign/reassign, late/not-started alerts.
+
+### [ ] B-05 Flutter foundation — weeks 3–4 — depends A-08
+Two apps (customer, field staff) in one repo with a shared API client package; OTP login (customer) and
+device login (field); environment config; CI builds; crash reporting.
+
+### [ ] B-06 Field-staff app — weeks 5–6 — depends B-02, B-03, B-05
+Today's visits, navigation hand-off, status buttons, arrival OTP/geofence, notes, photo, payment collected,
+background location only during a trip (with permission prompts and battery care).
+
+### [ ] B-07 Customer app — weeks 7–8 — depends B-01, B-03, A-24
+Book a home visit (service, address, pincode check, window), pay via Razorpay, my visits, live tracking, receipts.
+
+### [ ] B-08 Home-visit notifications — week 6 — depends A-05, B-02
+Templates: booked, assigned, on the way (with tracking link), arrived, completed; via the notification service.
+
+### [ ] B-09 Field test — weeks 9–10
+3–5 staff on real visits for two weeks; defects fixed.
+
+### [ ] B-10 Store release — weeks 11–12
+Play Store and App Store submissions with reviewer test accounts; release.
