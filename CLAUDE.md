@@ -28,6 +28,11 @@ processes, ports, database, nginx config or files outside `/app/HMS`.
 | Frontend dev server | `0.0.0.0:5183`, proxying `/api` and `/ws` to 8100 |
 | Config | `/app/HMS/.env` (symlinked as `backend/.env`) |
 
+**Start here:** `scripts/hms-dev.sh status` shows what is running; `scripts/hms-dev.sh up` starts whatever
+is down (PostgreSQL, Redis, backend, frontend in tmux session `hms`); `scripts/hms-dev.sh test [args]` runs
+migrations and pytest against `hms_test`. Use these instead of starting servers by hand, and never start a
+second backend or frontend if one is already healthy.
+
 ```bash
 # backend
 cd /app/HMS/backend && source .venv/bin/activate
@@ -52,7 +57,16 @@ VITE_BACKEND_TARGET=http://localhost:8100 npm run dev -- --host 0.0.0.0 --port 5
 
 Never print or commit `.env`, the integration master key file, or passwords.
 
+**Deployment model: standalone.** This overrides the Docker/Docker Compose deployment described in
+`copilot-instructions.md`. Processes run as systemd services (API, worker) behind nginx, with native
+PostgreSQL and Redis. Do not add Docker as a requirement for running, testing or deploying HMS. The files in
+`infra/` (docker-compose, Kubernetes) may stay in the repo as optional, but new run/deploy steps must work
+without them.
+
 ## Workflow for every task
+
+0. Before every commit or push: run `git branch --show-current` and confirm it is the task's branch.
+   If it isn't, stop and ask. Never commit or push to a branch other than the one the task was started on.
 
 1. Read the task in `docs/IMPLEMENTATION_BACKLOG.md`, including "Depends on" and "Out of scope".
 2. Inspect the current code that the task touches. Confirm what exists before changing anything.

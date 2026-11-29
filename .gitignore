@@ -185,3 +185,4 @@ dist
 vite.config.js.timestamp-*
 vite.config.ts.timestamp-*
 infra/integration_master_key.local
+logs/
