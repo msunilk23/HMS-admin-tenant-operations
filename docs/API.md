@@ -65,8 +65,29 @@ record patient presentation only. It does not create or reset operational
 queues and does not change the Visit clinical state.
 
 - Razorpay webhook: `POST /api/v1/billing/razorpay/webhook`; raw-body HMAC verification and tenant resolution are mandatory.
-- WebSocket: `/ws/{tenant_schema}/{channel}`; JWT tenant must equal the URL tenant for private channels.
-- Public channels are limited to queue display and payment kiosk use cases.
+- WebSocket: `/ws/{tenant_schema}/{channel}?token=<credential>`. Accepted credentials (A-01):
+
+  | Credential | Channels | Notes |
+  | --- | --- | --- |
+  | Staff **access** token (JWT) | any channel | Same validation as REST (user/tenant active, session version, forced logout). Its tenant must equal the URL tenant. Refresh tokens are refused. |
+  | Kiosk device credential `hmsk_…` | only the device's `allowed_channels` (`pos:payment`, `queue:update`) | Per device, revocable; must belong to the URL tenant. |
+  | Tenant display token | `queue:update` only | PII-free TV display boards; rotate with `POST /api/v1/tenants/display-token/rotate`. |
+
+  The old shared `token=kiosk` is refused on every channel. Refused handshakes close with
+  `4001` (unknown credential), `4003` (credential not valid for this tenant or channel),
+  `4004` (unknown channel) or `4005` (invalid tenant).
+
+### Kiosk devices (A-01)
+
+All `hospital_admin` only; the tenant comes from the caller's token. Create and revoke are audited.
+
+- `POST /api/v1/tenants/kiosk-devices` — body `{"name": str, "allowed_channels": ["pos:payment" | "queue:update", ...]}`.
+  Returns `201` with the device plus `credential` and `pos_url_path` (`/pos/{tenant}#key={credential}`, a pairing link).
+  **The credential is shown only in this response**; only a hash is stored. Other channels → `422`.
+- `GET /api/v1/tenants/kiosk-devices` — list: `id`, `name`, `allowed_channels`, `is_active`, `created_at`,
+  `last_seen_at`, `revoked_at`. Never returns the credential.
+- `POST /api/v1/tenants/kiosk-devices/{id}/revoke` — deactivates the device; new connections with its
+  credential are refused immediately. Idempotent. Unknown or other-tenant id → `404`.
 
 ## Error conventions
 

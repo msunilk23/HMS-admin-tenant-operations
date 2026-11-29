@@ -3,12 +3,39 @@
  *
  * URL: /pos/:tenantSchema
  *
- * No login required. Connects to the `pos:payment` WebSocket channel.
+ * No staff login. The device authenticates with its own kiosk credential
+ * (A-01), created by a hospital_admin and paired once via the link
+ * /pos/:tenantSchema#key=<credential> (or pasted into the pairing form).
+ * Connects to the `pos:payment` WebSocket channel.
  * Listens for `payment_request` events → opens Razorpay checkout modal.
  * Listens for `payment_success` events → shows success, returns to idle.
  */
 import { useEffect, useRef, useState } from 'react'
 import { useParams } from 'react-router-dom'
+
+import {
+  clearCredential,
+  credentialFromHash,
+  isKioskCredential,
+  loadCredential,
+  posSocketUrl,
+  saveCredential,
+} from './kioskCredential'
+
+// After this many connection attempts that never opened, suggest re-pairing.
+const FAILED_ATTEMPTS_BEFORE_HINT = 3
+
+/** Pairing link fragment wins over storage; it is saved and removed from the address bar. */
+function initialCredential(tenantSchema: string | undefined): string | null {
+  if (!tenantSchema) return null
+  const fromHash = credentialFromHash(window.location.hash)
+  if (fromHash) {
+    saveCredential(tenantSchema, fromHash)
+    window.history.replaceState(null, '', window.location.pathname + window.location.search)
+    return fromHash
+  }
+  return loadCredential(tenantSchema)
+}
 
 type PosState = 'idle' | 'payment_pending' | 'payment_success'
 
@@ -51,21 +78,28 @@ export default function PosScreen() {
   const [paymentReq, setPaymentReq] = useState<PaymentRequest | null>(null)
   const [successInfo, setSuccessInfo] = useState<PaymentSuccess | null>(null)
   const [wsStatus, setWsStatus] = useState<'connecting' | 'connected' | 'reconnecting'>('connecting')
+  const [credential, setCredential] = useState<string | null>(() => initialCredential(tenantSchema))
+  const [failedAttempts, setFailedAttempts] = useState(0)
   const wsRef = useRef<WebSocket | null>(null)
   const reconnectTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   // ── WebSocket connection ─────────────────────────────────────────────────
   useEffect(() => {
-    if (!tenantSchema) return
+    if (!tenantSchema || !credential) return
+    setFailedAttempts(0)
+    let disposed = false
 
     function connect() {
-      const protocol = window.location.protocol === 'https:' ? 'wss' : 'ws'
-      const url = `${protocol}://${window.location.host}/ws/${tenantSchema}/pos:payment?token=kiosk`
-      const ws = new WebSocket(url)
+      const ws = new WebSocket(posSocketUrl(window.location.protocol, window.location.host, tenantSchema!, credential!))
       wsRef.current = ws
       setWsStatus('connecting')
+      let opened = false
 
-      ws.onopen = () => setWsStatus('connected')
+      ws.onopen = () => {
+        opened = true
+        setFailedAttempts(0)
+        setWsStatus('connected')
+      }
 
       ws.onmessage = (evt) => {
         try {
@@ -75,7 +109,9 @@ export default function PosScreen() {
       }
 
       ws.onclose = (e) => {
-        if (e.wasClean) return
+        if (disposed) return
+        if (!opened) setFailedAttempts((n) => n + 1)
+        if (e.wasClean && opened) return
         setWsStatus('reconnecting')
         reconnectTimer.current = setTimeout(connect, 3000)
       }
@@ -93,12 +129,19 @@ export default function PosScreen() {
     }, 25000)
 
     return () => {
+      disposed = true
       clearInterval(ping)
       if (reconnectTimer.current) clearTimeout(reconnectTimer.current)
       wsRef.current?.close(1000, 'unmount')
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tenantSchema])
+  }, [tenantSchema, credential])
+
+  function unpair() {
+    if (tenantSchema) clearCredential(tenantSchema)
+    wsRef.current?.close(1000, 'unpair')
+    setCredential(null)
+  }
 
   // ── Auto-return to idle after success ────────────────────────────────────
   useEffect(() => {
@@ -186,6 +229,14 @@ export default function PosScreen() {
   }
 
   // ── Render ────────────────────────────────────────────────────────────────
+  if (!credential) {
+    return <PairingForm onPaired={(value) => {
+      if (!tenantSchema) return
+      saveCredential(tenantSchema, value)
+      setCredential(value)
+    }} />
+  }
+
   return (
     <div className="min-h-screen bg-gray-950 text-white flex flex-col items-center justify-center select-none">
       {/* Status dot */}
@@ -199,6 +250,15 @@ export default function PosScreen() {
         />
         {wsStatus}
       </div>
+
+      {wsStatus !== 'connected' && failedAttempts >= FAILED_ATTEMPTS_BEFORE_HINT && (
+        <div className="absolute top-12 right-4 max-w-xs rounded-lg border border-yellow-700 bg-yellow-950/60 p-3 text-xs text-yellow-200 space-y-2">
+          <p>Cannot connect. The server may be unreachable, or this device&apos;s credential was revoked.</p>
+          <button type="button" onClick={unpair} className="underline text-yellow-100">
+            Re-pair this device
+          </button>
+        </div>
+      )}
 
       {posState === 'idle' && (
         <div className="flex flex-col items-center gap-6 text-center px-8">
@@ -257,6 +317,46 @@ export default function PosScreen() {
           <p className="text-gray-500 text-sm mt-2">Thank you! Please proceed to the waiting area.</p>
         </div>
       )}
+    </div>
+  )
+}
+
+function PairingForm({ onPaired }: { onPaired: (credential: string) => void }) {
+  const [value, setValue] = useState('')
+  const trimmed = value.trim()
+  const valid = isKioskCredential(trimmed)
+
+  return (
+    <div className="min-h-screen bg-gray-950 text-white flex flex-col items-center justify-center px-8">
+      <form
+        className="w-full max-w-md space-y-4"
+        onSubmit={(e) => {
+          e.preventDefault()
+          if (valid) onPaired(trimmed)
+        }}
+      >
+        <h1 className="text-2xl font-bold">Pair this payment device</h1>
+        <p className="text-gray-400 text-sm">
+          Open the pairing link from Hospital Admin on this device, or paste the device credential
+          (it starts with <code>hmsk_</code>).
+        </p>
+        <input
+          type="password"
+          autoComplete="off"
+          aria-label="Device credential"
+          value={value}
+          onChange={(e) => setValue(e.target.value)}
+          className="w-full rounded-md bg-gray-900 border border-gray-700 px-3 py-2 text-white"
+          placeholder="hmsk_…"
+        />
+        <button
+          type="submit"
+          disabled={!valid}
+          className="w-full rounded-md bg-blue-600 px-4 py-2 font-semibold disabled:opacity-40"
+        >
+          Pair device
+        </button>
+      </form>
     </div>
   )
 }
