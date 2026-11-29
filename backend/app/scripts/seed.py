@@ -1,8 +1,13 @@
 """
-Seed script — run once to create the first tenant and super_admin user.
+Seed script — creates the first tenant (with a fully migrated schema), its
+hospital_admin, the platform super_admin and the demo pharmacy catalog.
 
-Usage (from backend/ directory):
+Usage (from backend/ directory, after `alembic upgrade head`):
   python -m app.scripts.seed
+
+Safe to re-run: existing rows are left as they are and nothing is duplicated.
+Generated passwords are printed once, only for users created by this run, and
+only after the transaction that created them has committed.
 """
 
 import asyncio
@@ -22,6 +27,7 @@ from app.models.tenant.hospital_formulary import HospitalFormulary
 from app.models.tenant.manufacturer import Manufacturer
 from app.models.tenant.medicine_product import MedicineProduct
 from app.models.tenant.route import Route
+from app.services.tenant_provisioning import migrate_tenant_schema
 
 
 SHANKAR_SCHEMA = "shankar"
@@ -37,7 +43,6 @@ ADMIN_USER = {
     "username": "hospitaladmin",
     "full_name": "Hospital Admin",
     "role": "hospital_admin",
-    "password": generate_temp_password(),  # unique per run; must change on first login
 }
 
 SUPER_ADMIN_USER = {
@@ -45,7 +50,6 @@ SUPER_ADMIN_USER = {
     "username": "superadmin",
     "full_name": "Platform Super Admin",
     "role": "super_admin",
-    "password": generate_temp_password(),  # unique per run; must change on first login
 }
 
 
@@ -184,58 +188,83 @@ async def seed_pharmacy_data(session: AsyncSession) -> None:
         )
 
 
+async def _ensure_tenant_schema() -> Tenant:
+    """Create the tenant row and its PostgreSQL schema if missing, and commit."""
+    async with AsyncSessionLocal() as session:
+        await session.execute(text("SET search_path TO public"))
+        tenant = await session.scalar(select(Tenant).where(Tenant.schema_name == SHANKAR_SCHEMA))
+        if tenant is None:
+            tenant = Tenant(id=uuid.uuid4(), **TENANT_DATA)
+            session.add(tenant)
+            await session.flush()
+        await session.execute(text(f'CREATE SCHEMA IF NOT EXISTS "{SHANKAR_SCHEMA}"'))
+        await session.commit()
+        return tenant
+
+
+async def _get_or_create_user(
+    session: AsyncSession,
+    spec: dict,
+    tenant: Tenant | None,
+    created: list[tuple[dict, str]],
+) -> User:
+    """Return the existing user (matched by username or email) or create one with a
+    fresh temporary password, recorded in ``created`` for printing after commit."""
+    user = await session.scalar(
+        select(User).where((User.username == spec["username"]) | (User.email == spec["email"]))
+    )
+    if user is not None:
+        return user
+    password = generate_temp_password()
+    user = User(
+        id=uuid.uuid4(),
+        tenant_id=tenant.id if tenant else None,
+        tenant_name=tenant.schema_name if tenant else None,
+        email=spec["email"],
+        username=spec["username"],
+        hashed_password=hash_password(password),
+        full_name=spec["full_name"],
+        role=spec["role"],
+        must_change_password=True,
+        password_changed_at=None,
+    )
+    session.add(user)
+    created.append((spec, password))
+    return user
+
+
 async def seed():
     await init_db()
 
+    # 1. Tenant row + schema (committed so the migration subprocess can see them).
+    tenant = await _ensure_tenant_schema()
+
+    # 2. Bring the tenant schema to head — same code path as tenant onboarding.
+    await migrate_tenant_schema(SHANKAR_SCHEMA)
+
+    # 3. Users and demo data in one transaction.
+    created: list[tuple[dict, str]] = []
     async with AsyncSessionLocal() as session:
-        # Set search_path to public for seed
         await session.execute(text("SET search_path TO public"))
-
-        # Create tenant
-        tenant = Tenant(
-            id=uuid.uuid4(),
-            **TENANT_DATA,
-        )
-        session.add(tenant)
+        await _get_or_create_user(session, ADMIN_USER, tenant, created)
+        # Super Admin is platform-level and tenant-independent (migration 0089).
+        await _get_or_create_user(session, SUPER_ADMIN_USER, None, created)
         await session.flush()
-
-        # Create PostgreSQL schema for Shankar
-        await session.execute(text(f'CREATE SCHEMA IF NOT EXISTS "{SHANKAR_SCHEMA}"'))
-
-        # Create hospital admin user
-        admin = User(
-            id=uuid.uuid4(),
-            tenant_id=tenant.id,
-            tenant_name=SHANKAR_SCHEMA,
-            email=ADMIN_USER["email"],
-            username=ADMIN_USER["username"],
-            hashed_password=hash_password(ADMIN_USER["password"]),
-            full_name=ADMIN_USER["full_name"],
-            role=ADMIN_USER["role"],
-        )
-        session.add(admin)
-
-        # Create super admin user (no specific tenant — uses same tenant for storage)
-        super_admin = User(
-            id=uuid.uuid4(),
-            tenant_id=tenant.id,
-            tenant_name=SHANKAR_SCHEMA,
-            email=SUPER_ADMIN_USER["email"],
-            username=SUPER_ADMIN_USER["username"],
-            hashed_password=hash_password(SUPER_ADMIN_USER["password"]),
-            full_name=SUPER_ADMIN_USER["full_name"],
-            role=SUPER_ADMIN_USER["role"],
-        )
-        session.add(super_admin)
-
-        await session.commit()
         await seed_pharmacy_data(session)
         await session.commit()
-        print("✅ Seed complete.")
-        print(f"   Tenant:      {TENANT_DATA['hospital_name']} (schema: {SHANKAR_SCHEMA})")
-        print(f"   Admin:       {ADMIN_USER['email']} / {ADMIN_USER['password']}  (username: {ADMIN_USER['username']})")
-        print(f"   SuperAdmin:  {SUPER_ADMIN_USER['email']} / {SUPER_ADMIN_USER['password']}  (username: {SUPER_ADMIN_USER['username']})") 
-        print("   ⚠️  Change default passwords immediately after first login.")
+
+    # 4. Report — passwords only for users this run created, now that they are committed.
+    print("✅ Seed complete.")
+    print(f"   Tenant:      {TENANT_DATA['hospital_name']} (schema: {SHANKAR_SCHEMA})")
+    created_usernames = {spec["username"] for spec, _ in created}
+    for label, spec in (("Admin:", ADMIN_USER), ("SuperAdmin:", SUPER_ADMIN_USER)):
+        if spec["username"] not in created_usernames:
+            print(f"   {label:<12} {spec['username']} already exists — password unchanged.")
+    for spec, password in created:
+        label = "Admin:" if spec is ADMIN_USER else "SuperAdmin:"
+        print(f"   {label:<12} {spec['email']} / {password}  (username: {spec['username']})")
+    if created:
+        print("   ⚠️  These temporary passwords are shown once; each must be changed at first login.")
 
 
 if __name__ == "__main__":
