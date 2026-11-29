@@ -16,22 +16,41 @@ the working rules for the current programme of work. Where the two disagree, thi
 
 ## How to run things
 
+This server runs HMS **standalone (no Docker)**, next to another app (an insurance app) that uses
+port 8000, nginx on port 80, and its own database on the same PostgreSQL. Never touch the other app's
+processes, ports, database, nginx config or files outside `/app/HMS`.
+
+| Thing | Value |
+| --- | --- |
+| PostgreSQL | native, `localhost:5432`; dev DB `hms`, test DB `hms_test`, user `hms_user` |
+| Redis | native, `redis://localhost:6379/1` |
+| Backend | `127.0.0.1:8100` |
+| Frontend dev server | `0.0.0.0:5183`, proxying `/api` and `/ws` to 8100 |
+| Config | `/app/HMS/.env` (symlinked as `backend/.env`) |
+
 ```bash
 # backend
-cd backend
-pip install -r requirements.txt
+cd /app/HMS/backend && source .venv/bin/activate
+export DATABASE_URL="$(grep '^DATABASE_URL=' .env | cut -d= -f2-)"   # Alembic reads only the env var (until A-00)
 alembic upgrade head
-pytest tests/ -q                      # full suite; must pass before you report done
-pytest tests/test_<area>.py -q        # focused run while working
+
+# tests — ALWAYS against hms_test, never the dev database
+TEST_DB="${DATABASE_URL%/hms}/hms_test"
+DATABASE_URL="$TEST_DB" alembic upgrade head
+DATABASE_URL="$TEST_DB" python -m pytest tests/ -q              # full suite; must pass before you report done
+DATABASE_URL="$TEST_DB" python -m pytest tests/test_<area>.py -q  # focused run while working
+
+# run the backend
+uvicorn app.main:app --host 127.0.0.1 --port 8100 --reload
 
 # frontend
-cd frontend
+cd /app/HMS/frontend
 npm ci
 npm run lint && npm test
-
-# full stack
-cd infra && docker compose up -d
+VITE_BACKEND_TARGET=http://localhost:8100 npm run dev -- --host 0.0.0.0 --port 5183
 ```
+
+Never print or commit `.env`, the integration master key file, or passwords.
 
 ## Workflow for every task
 
