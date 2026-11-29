@@ -5,7 +5,6 @@ All endpoints require role=super_admin.
 Allows viewing, configuring, suspending, and managing feature entitlements
 for every tenant hospital in the system.
 """
-import asyncio
 import re
 import sys
 import uuid
@@ -30,6 +29,7 @@ from app.models.public.platform_audit_log import PlatformAuditLog
 from app.models.public.tenant_feature import TenantFeature
 from app.models.public.user import Tenant, User
 from app.services.logo_service import save_tenant_logo
+from app.services.tenant_provisioning import migrate_tenant_schema
 
 router = APIRouter(dependencies=[Depends(require_role("super_admin"))])
 
@@ -184,19 +184,6 @@ async def _generate_admin_username(session: AsyncSession) -> str:
             return candidate
         candidate = f"{base}{i}"
     raise RuntimeError("Could not generate unique admin username")
-
-
-def _run_alembic_upgrade() -> None:
-    """Blocking — run in thread pool. Runs 'alembic upgrade head' for all tenants (idempotent)."""
-    import subprocess
-    proc = subprocess.run(
-        ["alembic", "upgrade", "head"],
-        capture_output=True,
-        text=True,
-        cwd="/app",
-    )
-    if proc.returncode != 0:
-        raise RuntimeError(proc.stderr or proc.stdout)
 
 
 async def _get_feature_map(tenant_id: uuid.UUID, session: AsyncSession) -> dict[str, bool]:
@@ -611,10 +598,9 @@ async def create_tenant(
     plan_feature_map = {f: (f in PLAN_FEATURES[body.plan]) for f in ALL_FEATURES}
     await _upsert_features(tenant.id, plan_feature_map, session)
 
-    # 4. Run alembic upgrade head in a thread (picks up new schema from DB)
+    # 4. Bring the new tenant schema to the Alembic head (shared with app.scripts.seed)
     try:
-        loop = asyncio.get_event_loop()
-        await loop.run_in_executor(None, _run_alembic_upgrade)
+        await migrate_tenant_schema(body.schema_name)
     except Exception as exc:
         # Best-effort rollback: drop schema + delete tenant + features
         await session.execute(text(f'DROP SCHEMA IF EXISTS "{body.schema_name}" CASCADE'))

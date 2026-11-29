@@ -72,6 +72,15 @@ def _run_alembic(*args: str) -> subprocess.CompletedProcess:
     )
 
 
+def _script_head() -> str:
+    from alembic.config import Config
+    from alembic.script import ScriptDirectory
+
+    config = Config(str(BACKEND_DIR / "alembic.ini"))
+    config.set_main_option("script_location", str(BACKEND_DIR / "alembic"))
+    return ScriptDirectory.from_config(config).get_current_head()
+
+
 def _load_migration_module(filename: str):
     path = ALEMBIC_VERSIONS_DIR / filename
     spec = importlib.util.spec_from_file_location(filename, path)
@@ -190,7 +199,12 @@ def test_downgrade_and_reupgrade_of_release_a_migrations_is_safe(registered_tena
     assert reupgrade.returncode == 0, reupgrade.stderr
     current = _run_alembic("current")
     assert current.returncode == 0, current.stderr
-    assert "0094 (head)" in current.stdout
+    # Derive the head from the migration scripts rather than hard-coding a
+    # revision id, so adding a migration does not make this test stale.
+    head = _script_head()
+    version_lines = [line.strip() for line in current.stdout.splitlines() if line.strip()]
+    assert version_lines, f"alembic current printed no versions:\n{current.stdout}"
+    assert all(line == f"{head} (head)" for line in version_lines), current.stdout
 
 
 def test_0089_downgrade_rejects_tenant_independent_users(monkeypatch):

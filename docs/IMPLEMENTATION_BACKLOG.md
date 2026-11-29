@@ -13,6 +13,37 @@ G4 cutover Fri 5 Feb (+A-24, A-25) · G5 home service live Fri 26 Feb · G6 Fri 
 
 ## Track A — Foundations (weeks 1–2, gate G1)
 
+### [ ] A-00 Developer setup fixes — week 1, day 1
+**Goal:** A fresh clone sets up and tests cleanly on a standalone server, with no manual workarounds.
+**Context (found during server setup on 29 Nov):**
+- `alembic/env.py` reads only the `DATABASE_URL` environment variable and otherwise falls back to a
+  hard-coded `postgres:postgres@localhost:5432/hospital` URL in `alembic.ini`.
+- `app/scripts/seed.py` fails on a fresh database: it creates the tenant schema after migrations ran, so
+  the schema is empty when pharmacy seed data is inserted; it prints passwords only at the end, so a failure
+  leaves users with unknown passwords; it is not safe to re-run.
+- `pytest` cannot import `app` unless `PYTHONPATH` is set (CI sets it).
+- `.env.example` mixes Docker-only variables (`POSTGRES_*`, `PGADMIN_*`) with app settings; the app's
+  settings reject unknown keys, so a standalone setup fails.
+- `tests/conftest.py` defaults to `localhost:5432/hospital` and otherwise uses the app's `.env` database,
+  so tests can write into the dev database.
+**Scope:**
+- `alembic/env.py` takes the URL from `app.core.config.settings` (which loads `.env`); remove the
+  credentials from `alembic.ini`.
+- Seed: after creating a tenant schema, run tenant migrations for it (reuse the same code path the tenant
+  onboarding API uses; if onboarding has the same gap, fix both), then seed; idempotent on re-run; print
+  generated passwords only after a successful commit.
+- `pytest.ini`: add `pythonpath = .`.
+- Split config: Docker-only variables move to `infra/.env.example`; root `.env.example` holds only settings
+  the app reads. Update README for both standalone and Docker setups.
+- Tests require an explicit `TEST_DATABASE_URL` (or a DB name ending in `_test`) and refuse to run against
+  any other database.
+**Acceptance criteria:**
+- On an empty database: `alembic upgrade head` then `python -m app.scripts.seed` succeeds; running the seed
+  again makes no duplicates and exits cleanly.
+- Onboarding a second tenant through the API creates a fully migrated schema (test).
+- `pytest tests/ -q` works from `backend/` with no extra environment variables except the test DB URL.
+- Test run against a database not named `*_test` is refused with a clear message.
+
 ### [ ] A-01 Secure kiosk and display WebSocket access — week 1 — P0 security
 **Goal:** No unauthenticated client can subscribe to tenant event channels.
 **Context:** `backend/app/websocket/router.py` accepts `token == "kiosk"` for both `queue:update` and

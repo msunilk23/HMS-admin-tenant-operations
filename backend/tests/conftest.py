@@ -10,9 +10,18 @@ import pytest_asyncio
 from unittest.mock import patch, MagicMock
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine, async_sessionmaker
 
+from _db_guard import TestDatabaseRefused, resolve_test_database_url
+
+# A-00: tests only ever run against an explicit, dedicated *_test database.
+# This runs before any app module is imported, so settings, the app engine and
+# Alembic subprocesses (which inherit os.environ) all point at the test DB.
+try:
+    os.environ["DATABASE_URL"] = resolve_test_database_url(os.environ)
+except TestDatabaseRefused as exc:
+    pytest.exit(str(exc), returncode=pytest.ExitCode.USAGE_ERROR)
+
 # Set required environment variables before importing settings
 os.environ.setdefault("SECRET_KEY", "test-secret-key-for-testing-only")
-os.environ.setdefault("DATABASE_URL", "postgresql+asyncpg://hospital_user:hospital_pass@localhost:5432/hospital")
 os.environ.setdefault("ENVIRONMENT", "test")
 os.environ.setdefault("DEBUG", "False")
 os.environ.setdefault("REDIS_URL", "redis://localhost:6379")

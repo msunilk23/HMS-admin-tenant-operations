@@ -8,6 +8,12 @@ Running `alembic upgrade head` will:
 
 This means adding a new table migration will automatically deploy it
 to ALL existing tenant schemas.
+
+The database URL comes from ``app.core.config.settings`` (the DATABASE_URL
+environment variable, else ``backend/.env``); alembic.ini carries no URL.
+
+Optional: ``alembic -x tenant=<schema> upgrade head`` migrates the public
+schema and only that (active) tenant schema — used when onboarding a tenant.
 """
 
 import asyncio
@@ -39,8 +45,10 @@ config = context.config
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
-# Use DATABASE_URL from environment if set (Docker / CI)
-database_url = os.getenv("DATABASE_URL", config.get_main_option("sqlalchemy.url"))
+# Single source of truth for the database URL: the app settings (env var, else .env).
+from app.core.config import settings  # noqa: E402
+
+database_url = settings.DATABASE_URL
 # Convert sync URL to async driver for alembic
 if database_url and not database_url.startswith("postgresql+asyncpg"):
     database_url = database_url.replace("postgresql://", "postgresql+asyncpg://", 1)
@@ -77,12 +85,21 @@ async def run_async_migrations() -> None:
         await conn.run_sync(do_run_migrations, schema="public")
         await conn.commit()
 
-    # 2. Collect tenant schemas (fresh connection)
+    # 2. Collect tenant schemas (fresh connection); optionally just one tenant
+    only_tenant = context.get_x_argument(as_dictionary=True).get("tenant")
     async with engine.connect() as conn:
-        result = await conn.execute(
-            text("SELECT schema_name FROM public.tenants WHERE is_active = true")
-        )
+        if only_tenant:
+            result = await conn.execute(
+                text("SELECT schema_name FROM public.tenants WHERE is_active = true AND schema_name = :s"),
+                {"s": only_tenant},
+            )
+        else:
+            result = await conn.execute(
+                text("SELECT schema_name FROM public.tenants WHERE is_active = true")
+            )
         tenant_schemas = [row[0] for row in result.fetchall()]
+    if only_tenant and not tenant_schemas:
+        raise RuntimeError(f"No active tenant with schema '{only_tenant}' in public.tenants")
 
     # 3. Migrate each tenant schema — dedicated connection per schema
     for schema in tenant_schemas:
