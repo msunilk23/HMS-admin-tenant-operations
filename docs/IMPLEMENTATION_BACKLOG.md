@@ -13,7 +13,7 @@ G4 cutover Fri 5 Feb (+A-24, A-25) · G5 home service live Fri 26 Feb · G6 Fri 
 
 ## Track A — Foundations (weeks 1–2, gate G1)
 
-### [ ] A-00 Developer setup fixes — week 1, day 1
+### [x] A-00 Developer setup fixes — week 1, day 1
 **Goal:** A fresh clone sets up and tests cleanly on a standalone server, with no manual workarounds.
 **Context (found during server setup on 29 Nov):**
 - `alembic/env.py` reads only the `DATABASE_URL` environment variable and otherwise falls back to a
@@ -33,8 +33,9 @@ G4 cutover Fri 5 Feb (+A-24, A-25) · G5 home service live Fri 26 Feb · G6 Fri 
   onboarding API uses; if onboarding has the same gap, fix both), then seed; idempotent on re-run; print
   generated passwords only after a successful commit.
 - `pytest.ini`: add `pythonpath = .`.
-- Split config: Docker-only variables move to `infra/.env.example`; root `.env.example` holds only settings
-  the app reads. Update README for both standalone and Docker setups.
+- Split config: root `.env.example` holds only settings the app reads (standalone is the primary setup);
+  Docker-only variables move to `infra/.env.example` and stay optional. README describes the standalone
+  setup first (native PostgreSQL + Redis, venv, uvicorn, Vite dev server).
 - Tests require an explicit `TEST_DATABASE_URL` (or a DB name ending in `_test`) and refuse to run against
   any other database.
 **Acceptance criteria:**
@@ -88,7 +89,9 @@ databases. Remove the DDL from `init_db()` and delete `ensure_schema.py` from th
 ### [ ] A-04 Worker process — weeks 1–2 — depends A-03
 **Goal:** All background work runs outside the API process.
 **Scope:**
-- `app/worker/` entry point (`python -m app.worker`) and a `worker` service in `infra/docker-compose.yml`.
+- `app/worker/` entry point (`python -m app.worker`), run as its own process: a systemd unit
+  (`infra/systemd/hms-worker.service`) for the standalone server; optionally a `worker` service in
+  `infra/docker-compose.yml` for later container use.
 - Outbox consumer: polls each active tenant schema, claims rows with `FOR UPDATE SKIP LOCKED`, dispatches
   to registered handlers, retries with exponential backoff, marks `dead` after N attempts.
 - Simple scheduler for periodic jobs (cron-like, tenant-aware).
@@ -96,7 +99,7 @@ databases. Remove the DDL from `init_db()` and delete `ensure_schema.py` from th
 **Acceptance criteria:**
 - Two worker instances never process the same event twice (test with concurrent claims).
 - A handler that raises is retried, then marked dead with the error recorded.
-- API container starts no background loops.
+- The API process (uvicorn) starts no background loops.
 
 ### [ ] A-05 Notification service on MSG91 — week 2 — depends A-04
 **Goal:** All patient messages go through MSG91 with delivery tracking and SMS fallback.
@@ -259,8 +262,12 @@ producing an error and duplicate report; idempotent re-runs.
 **Acceptance criteria:** dry run on sample export → report; second run creates no duplicates.
 
 ### [ ] A-23 UAT readiness and hardening — week 7
-**Scope:** fix UAT defects; security review of A-01..A-22; daily off-server PostgreSQL backups and a tested
-restore; health checks and error monitoring for API and worker; runbook for go-live and rollback.
+**Scope:** fix UAT defects; security review of A-01..A-22; standalone deployment for staging/production:
+systemd units for API (gunicorn/uvicorn workers on 127.0.0.1:8100) and worker, frontend built with
+`npm run build` and served by an nginx site for HMS (its own server block/domain, alongside the insurance
+app's existing nginx config, with HTTPS); daily off-server PostgreSQL backups (`pg_dump` of the `hms`
+database) and a tested restore; health checks and error monitoring for API and worker; runbook for go-live
+and rollback.
 **Acceptance criteria:** restore test documented; UAT sign-off.
 
 ## Track A — Website (weeks 8–9)

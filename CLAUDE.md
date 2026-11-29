@@ -65,6 +65,9 @@ without them.
 
 ## Workflow for every task
 
+0. Before every commit or push: run `git branch --show-current` and confirm it is the task's branch.
+   If it isn't, stop and ask. Never commit or push to a branch other than the one the task was started on.
+
 1. Read the task in `docs/IMPLEMENTATION_BACKLOG.md`, including "Depends on" and "Out of scope".
 2. Inspect the current code that the task touches. Confirm what exists before changing anything.
 3. Write the tests listed in the acceptance criteria first; run them and see them fail.
