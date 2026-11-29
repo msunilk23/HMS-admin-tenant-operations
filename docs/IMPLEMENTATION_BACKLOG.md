@@ -45,7 +45,7 @@ G4 cutover Fri 5 Feb (+A-24, A-25) · G5 home service live Fri 26 Feb · G6 Fri 
 - `pytest tests/ -q` works from `backend/` with no extra environment variables except the test DB URL.
 - Test run against a database not named `*_test` is refused with a clear message.
 
-### [ ] A-01 Secure kiosk and display WebSocket access — week 1 — P0 security
+### [x] A-01 Secure kiosk and display WebSocket access — week 1 — P0 security
 **Goal:** No unauthenticated client can subscribe to tenant event channels.
 **Context:** `backend/app/websocket/router.py` accepts `token == "kiosk"` for both `queue:update` and
 `pos:payment`. `pos:payment` events carry patient name, UHID and amount. JWT path does not check token type.
