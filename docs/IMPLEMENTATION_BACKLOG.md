@@ -62,7 +62,7 @@ G4 cutover Fri 5 Feb (+A-24, A-25) · G5 home service live Fri 26 Feb · G6 Fri 
 - A refresh token is refused; an access token for another tenant is refused.
 **Out of scope:** redesigning payment kiosk UX.
 
-### [ ] A-02 Move startup DDL into Alembic — week 1
+### [x] A-02 Move startup DDL into Alembic — week 1
 **Goal:** Alembic is the only way the schema changes.
 **Context:** `db/engine.py:init_db()` and `scripts/ensure_schema.py` add columns and indexes at startup;
 `entrypoint.sh` runs both.
