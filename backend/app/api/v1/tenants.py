@@ -1,5 +1,5 @@
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.engine import get_session
@@ -7,11 +7,15 @@ from app.core.dependencies import require_role, require_tenant_user
 from app.core.security import hash_password
 from app.models.public.user import Tenant, User
 from app.schemas.tenant import DisplayTokenRead, TenantBrandingRead, TenantBrandingUpdate, TenantCreate, TenantPublic
+from app.schemas.kiosk_device import KioskDeviceCreate, KioskDeviceCreated, KioskDeviceRead
+from app.models.tenant.kiosk_device import KioskDevice
+from app.services.kiosk_devices import new_credential
 from app.services.audit_service import record_audit
 from app.services.logo_service import save_tenant_logo
 
 import secrets
 import uuid
+from datetime import datetime, timezone
 
 router = APIRouter()
 
@@ -197,4 +201,81 @@ async def rotate_display_token(
     await session.commit()
     await session.refresh(tenant)
     return _display_token_response(tenant)
+
+
+# ── Kiosk devices (A-01) ─────────────────────────────────────────────────────
+# Per-device credentials for the public WebSocket channels (POS terminals,
+# lobby kiosks). The credential is returned once on creation; only its hash is
+# stored. Rows live in the tenant schema (search_path from the verified JWT).
+
+@router.post("/kiosk-devices", response_model=KioskDeviceCreated, status_code=status.HTTP_201_CREATED)
+async def create_kiosk_device(
+    payload: KioskDeviceCreate,
+    session: AsyncSession = Depends(get_session),
+    current_user: dict = Depends(require_role("hospital_admin")),
+):
+    device_id = uuid.uuid4()
+    credential, secret_hash = new_credential(device_id)
+    device = KioskDevice(
+        id=device_id,
+        name=payload.name,
+        secret_hash=secret_hash,
+        allowed_channels=payload.allowed_channels,
+        is_active=True,
+        created_by=uuid.UUID(current_user["sub"]),
+    )
+    session.add(device)
+    await session.flush()
+    record_audit(
+        session,
+        current_user=current_user,
+        action="CREATE",
+        resource_type="kiosk_device",
+        resource_id=device.id,
+        new_value={"name": device.name, "allowed_channels": device.allowed_channels},
+    )
+    await session.commit()
+    await session.refresh(device)
+    return KioskDeviceCreated(
+        **KioskDeviceRead.model_validate(device).model_dump(),
+        credential=credential,
+        pos_url_path=f"/pos/{current_user['tenant_schema']}#key={credential}",
+    )
+
+
+@router.get("/kiosk-devices", response_model=list[KioskDeviceRead])
+async def list_kiosk_devices(
+    session: AsyncSession = Depends(get_session),
+    _: dict = Depends(require_role("hospital_admin")),
+):
+    rows = await session.scalars(select(KioskDevice).order_by(KioskDevice.created_at.desc()))
+    return list(rows)
+
+
+@router.post("/kiosk-devices/{device_id}/revoke", response_model=KioskDeviceRead)
+async def revoke_kiosk_device(
+    device_id: uuid.UUID,
+    session: AsyncSession = Depends(get_session),
+    current_user: dict = Depends(require_role("hospital_admin")),
+):
+    """Revoke a kiosk credential. New connections with it are refused immediately."""
+    device = await session.get(KioskDevice, device_id)
+    if device is None:
+        raise HTTPException(status_code=404, detail="Kiosk device not found")
+    if device.is_active:
+        device.is_active = False
+        device.revoked_at = datetime.now(timezone.utc)
+        device.revoked_by = uuid.UUID(current_user["sub"])
+        record_audit(
+            session,
+            current_user=current_user,
+            action="REVOKE",
+            resource_type="kiosk_device",
+            resource_id=device.id,
+            old_value={"is_active": True},
+            new_value={"is_active": False},
+        )
+        await session.commit()
+        await session.refresh(device)
+    return device
 

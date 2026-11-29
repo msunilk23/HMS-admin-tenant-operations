@@ -47,6 +47,8 @@ from app.models.tenant.p31_p34 import (
     PharmacyAlert, PharmacyAlertAcknowledgement, PharmacyAlertConfiguration, PharmacyDashboardOperation
 )
 
+from app.models.tenant.kiosk_device import KioskDevice
+
 __all__ = [
     "Department",
     "Doctor",
@@ -127,4 +129,5 @@ __all__ = [
     "PharmacyAlertAcknowledgement",
     "PharmacyAlertConfiguration",
     "PharmacyDashboardOperation",
+    "KioskDevice",
 ]

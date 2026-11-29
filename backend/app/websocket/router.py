@@ -2,34 +2,67 @@
 WebSocket HTTP upgrade endpoints.
 
 Clients connect to:
-  /ws/{tenant_schema}/{channel}
+  /ws/{tenant_schema}/{channel}?token=<credential>
 
-Auth: pass JWT as query param ?token=<access_token>
-(WebSocket API does not support Authorization headers in browsers.)
+(Browsers cannot send an Authorization header on a WebSocket, hence the query param.)
 
-Special: ?token=<tenant display_token>  grants read-only access to the
-PII-free queue:update channel for public TV display boards. The credential
-is per-tenant, revocable (hospital_admin can rotate it — see
-app.api.v1.tenants), and only ever checked here; it is never accepted by
-any REST endpoint, so it cannot be used for API access.
+Accepted credentials (A-01), checked in this order:
+  1. Kiosk device credential ``hmsk_...`` — per-device, revocable, stored hashed in
+     the tenant's ``kiosk_devices`` table; only for the channels the device was
+     granted (``pos:payment`` and/or ``queue:update``).
+  2. Staff access token (JWT) — validated exactly like REST requests
+     (``get_current_user``: access type only, user/tenant active, session version,
+     forced logout) and bound to the tenant in the URL. Refresh tokens are refused.
+  3. Tenant display token — ``queue:update`` only (PII-free TV display boards);
+     per-tenant, rotatable by hospital_admin (see app.api.v1.tenants), never
+     accepted by any REST endpoint.
+There is no shared/static kiosk token.
 """
 import secrets
 
-from fastapi import APIRouter, Query, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi.security import HTTPAuthorizationCredentials
+from jose import JWTError
 from sqlalchemy import select
 
 from app.core.security import decode_token
+from app.services.kiosk_devices import is_kiosk_credential, kiosk_device_allows
 from app.websocket.manager import ALLOWED_EVENT_CHANNELS, ws_manager
 
 ws_router = APIRouter()
 
 _ALLOWED_CHANNELS = ALLOWED_EVENT_CHANNELS
 
-# Channels accessible without a JWT (public display boards / kiosks)
-_PUBLIC_CHANNELS = {
-    "queue:update",   # ?token=<tenant display_token>  (TV display boards)
-    "pos:payment",    # ?token=kiosk                    (PAX A920 / payment kiosk)
-}
+# Close codes
+_CLOSE_UNAUTHENTICATED = 4001
+_CLOSE_FORBIDDEN = 4003
+_CLOSE_BAD_CHANNEL = 4004
+_CLOSE_BAD_TENANT = 4005
+
+_DISPLAY_CHANNEL = "queue:update"
+
+
+async def _staff_token_allows(token: str, tenant_schema: str) -> bool:
+    """Validate a staff JWT with the same checks as REST and bind it to the tenant."""
+    from app.core.dependencies import get_current_user
+    from app.db.engine import AsyncSessionLocal
+
+    async with AsyncSessionLocal() as session:
+        try:
+            payload = await get_current_user(
+                HTTPAuthorizationCredentials(scheme="Bearer", credentials=token), session
+            )
+        except HTTPException:
+            return False
+    return bool(payload.get("tenant_schema")) and payload.get("tenant_schema") == tenant_schema
+
+
+def _looks_like_jwt(token: str) -> bool:
+    try:
+        decode_token(token)
+    except JWTError:
+        return False
+    return True
 
 
 async def _tenant_display_token(tenant_schema: str) -> str | None:
@@ -57,38 +90,30 @@ async def websocket_endpoint(
 ):
     # Sanitise tenant_schema first
     if not tenant_schema.replace("_", "").isalnum():
-        await websocket.close(code=4005)
+        await websocket.close(code=_CLOSE_BAD_TENANT)
         return
 
     # Validate channel name
     if channel not in _ALLOWED_CHANNELS:
-        await websocket.close(code=4004)
+        await websocket.close(code=_CLOSE_BAD_CHANNEL)
         return
 
-    # Allow kiosk devices without a real JWT (pos:payment only)
-    if token == "kiosk":
-        if channel not in _PUBLIC_CHANNELS:
-            await websocket.close(code=4003)
-            return
+    if is_kiosk_credential(token):
+        allowed = await kiosk_device_allows(tenant_schema, token, channel)
+        close_code = _CLOSE_FORBIDDEN
+    elif _looks_like_jwt(token):
+        allowed = await _staff_token_allows(token, tenant_schema)
+        close_code = _CLOSE_FORBIDDEN
     else:
-        # Validate JWT first (the common case for authenticated staff screens);
-        # only fall back to the revocable per-tenant display credential lookup
-        # when the token isn't a valid JWT, to avoid a DB hit on every connect.
-        try:
-            payload = decode_token(token)
-            token_tenant = payload.get("tenant_schema", "")
-            if token_tenant != tenant_schema:
-                await websocket.close(code=4003)
-                return
-        except Exception:
-            stored_display_token = await _tenant_display_token(tenant_schema)
-            is_display_board = (
-                stored_display_token is not None
-                and secrets.compare_digest(token, stored_display_token)
-            )
-            if not is_display_board or channel != "queue:update":
-                await websocket.close(code=4001)
-                return
+        stored_display_token = (
+            await _tenant_display_token(tenant_schema) if channel == _DISPLAY_CHANNEL else None
+        )
+        allowed = stored_display_token is not None and secrets.compare_digest(token, stored_display_token)
+        close_code = _CLOSE_UNAUTHENTICATED
+
+    if not allowed:
+        await websocket.close(code=close_code)
+        return
 
     await ws_manager.connect(websocket, tenant_schema, channel)
     try:
