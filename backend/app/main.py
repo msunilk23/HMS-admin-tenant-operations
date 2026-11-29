@@ -1,5 +1,4 @@
 from contextlib import asynccontextmanager
-from pathlib import Path
 import logging
 
 from fastapi import FastAPI
@@ -7,12 +6,15 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from app.core.config import settings
+from app.core.secret_store import initialize_secret_store
+from app.core.uploads import get_uploads_dir
 from app.db.engine import init_db
 from app.middleware.tenant import TenantMiddleware
 from app.middleware.audit import AuditLogMiddleware
 from app.websocket.manager import ws_manager
 from app.websocket.redis_bridge import start_redis_subscriber, stop_redis_subscriber
 from app.api.v1.router import api_router
+from app.services.routing_expiry_worker import routing_expiry_loop
 
 logger = logging.getLogger(__name__)
 
@@ -20,18 +22,22 @@ logger = logging.getLogger(__name__)
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Startup
+    initialize_secret_store()
     logger.info("=" * 80)
     logger.info("🚀 HOSPITAL API STARTING UP")
     logger.info("=" * 80)
     logger.info("Environment: %s", settings.ENVIRONMENT)
     logger.info("Debug: %s", settings.DEBUG)
-    logger.info("RAZORPAY_KEY_ID: %s", settings.RAZORPAY_KEY_ID[:20] + "..." if settings.RAZORPAY_KEY_ID else "❌ NOT SET")
-    logger.info("RAZORPAY_WEBHOOK_SECRET: %s", "✓ SET" if settings.RAZORPAY_WEBHOOK_SECRET else "❌ NOT SET")
+    logger.info("Integration secret store: %s", "configured" if settings.INTEGRATION_MASTER_KEY_FILE or settings.INTEGRATION_MASTER_KEY else "not configured")
     logger.info("=" * 80)
     
     await init_db()
     await start_redis_subscriber(ws_manager)
+    expiry_stop = __import__("asyncio").Event()
+    expiry_task = __import__("asyncio").create_task(routing_expiry_loop(expiry_stop))
     yield
+    expiry_stop.set()
+    await expiry_task
     await stop_redis_subscriber()
 
 
@@ -67,9 +73,7 @@ from app.websocket.router import ws_router  # noqa: E402
 app.include_router(ws_router)
 
 # Serve uploaded lab reports (and any future uploads)
-_uploads_dir = Path("/app/uploads")
-_uploads_dir.mkdir(parents=True, exist_ok=True)
-app.mount("/uploads", StaticFiles(directory=str(_uploads_dir)), name="uploads")
+app.mount("/uploads", StaticFiles(directory=str(get_uploads_dir())), name="uploads")
 
 
 @app.get("/health", tags=["health"])

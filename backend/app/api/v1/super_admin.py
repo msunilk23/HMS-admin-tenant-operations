@@ -9,20 +9,27 @@ import asyncio
 import re
 import sys
 import uuid
+from datetime import datetime, timezone
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel
+from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile, status
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import delete as sa_delete, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.dependencies import get_current_user, require_role
 from app.core.features import ALL_FEATURES, PLAN_FEATURES
-from app.core.redis_client import invalidate_feature_cache
-from app.core.security import hash_password
+from app.core.redis_client import (
+    allow_tenant_admin_password_reset,
+    invalidate_feature_cache,
+    invalidate_tenant_status_cache,
+)
+from app.core.security import hash_password, generate_temp_password
 from app.db.engine import get_session
+from app.models.public.platform_audit_log import PlatformAuditLog
 from app.models.public.tenant_feature import TenantFeature
 from app.models.public.user import Tenant, User
+from app.services.logo_service import save_tenant_logo
 
 router = APIRouter(dependencies=[Depends(require_role("super_admin"))])
 
@@ -58,6 +65,8 @@ class TenantDetail(BaseModel):
     plan: str
     is_active: bool
     features: dict[str, bool]   # {feature_key: enabled}
+    admin_username: str | None = None
+    admin_email: str | None = None
 
     model_config = {"from_attributes": True}
 
@@ -77,8 +86,36 @@ class FeatureBulkSet(BaseModel):
     enabled_features: list[str]     # keys that should be enabled; rest are disabled
 
 
+class TenantLogoUploadResponse(BaseModel):
+    logo_url: str
+    primary_color: str
+    secondary_color: str
+
+
 class FeatureToggle(BaseModel):
     enabled: bool
+
+
+class TenantAdminPasswordResetRequest(BaseModel):
+    reason: str = Field(..., min_length=5, max_length=500)
+
+    @field_validator("reason")
+    @classmethod
+    def normalize_reason(cls, value: str) -> str:
+        value = value.strip()
+        if not 5 <= len(value) <= 500:
+            raise ValueError("reason must be between 5 and 500 characters")
+        return value
+
+
+class TenantAdminPasswordResetResponse(BaseModel):
+    message: str
+    tenant_id: uuid.UUID
+    user_id: uuid.UUID
+    username: str
+    email: str | None
+    temporary_password: str
+    must_change_password: bool
 
 
 class CreateTenantRequest(BaseModel):
@@ -239,6 +276,14 @@ async def get_tenant(
     """Get a single tenant with all feature toggle states."""
     tenant = await _get_tenant_or_404(tenant_id, session)
     feature_map = await _get_feature_map(tenant.id, session)
+    admins = (await session.execute(
+        select(User.username, User.email).where(
+            User.tenant_id == tenant.id,
+            User.role == "hospital_admin",
+            User.is_active == True,  # noqa: E712
+        )
+    )).all()
+    admin_username, admin_email = admins[0] if len(admins) == 1 else (None, None)
     return TenantDetail(
         id=tenant.id,
         hospital_name=tenant.hospital_name,
@@ -251,6 +296,97 @@ async def get_tenant(
         plan=tenant.plan,
         is_active=tenant.is_active,
         features=feature_map,
+        admin_username=admin_username,
+        admin_email=admin_email,
+    )
+
+
+@router.post("/hospitals/{tenant_id}/logo", response_model=TenantLogoUploadResponse)
+async def upload_tenant_logo(
+    tenant_id: uuid.UUID,
+    file: UploadFile = File(...),
+    session: AsyncSession = Depends(get_session),
+) -> TenantLogoUploadResponse:
+    """Upload a tenant's logo image and auto-derive its brand colors from it."""
+    tenant = await _get_tenant_or_404(tenant_id, session)
+    logo_url, primary_color, secondary_color = await save_tenant_logo(tenant.id, file)
+    tenant.logo_url = logo_url
+    tenant.primary_color = primary_color
+    tenant.secondary_color = secondary_color
+    await session.commit()
+    return TenantLogoUploadResponse(logo_url=logo_url, primary_color=primary_color, secondary_color=secondary_color)
+
+
+@router.post(
+    "/tenants/{tenant_id}/admin/reset-password",
+    response_model=TenantAdminPasswordResetResponse,
+)
+async def reset_tenant_admin_password(
+    tenant_id: uuid.UUID,
+    body: TenantAdminPasswordResetRequest,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+    current_user: dict = Depends(require_role("super_admin")),
+) -> TenantAdminPasswordResetResponse:
+    """Reset exactly one active tenant hospital_admin and return its secret once."""
+    tenant = await session.get(Tenant, tenant_id)
+    if not tenant or not tenant.is_active:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Active tenant not found")
+
+    try:
+        allowed = await allow_tenant_admin_password_reset(current_user["sub"], tenant_id)
+    except Exception:
+        # Redis is not part of the durable security boundary; DB versioning below
+        # still revokes every existing access and refresh token.
+        allowed = True
+    if not allowed:
+        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Password reset rate limit exceeded")
+
+    admins = (await session.execute(
+        select(User)
+        .where(User.tenant_id == tenant_id, User.role == "hospital_admin", User.is_active == True)  # noqa: E712
+        .with_for_update()
+    )).scalars().all()
+    if not admins:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Active tenant administrator not found")
+    if len(admins) != 1:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Tenant has multiple active administrators")
+
+    admin = admins[0]
+    temporary_password = generate_temp_password()
+    admin.hashed_password = hash_password(temporary_password)
+    admin.must_change_password = True
+    admin.password_changed_at = None
+    admin.session_version = getattr(admin, "session_version", 0) + 1
+    admin.tokens_valid_after = datetime.now(timezone.utc)
+
+    from app.services.audit_service import get_audit_request_context
+    request_id, source_ip = get_audit_request_context()
+    session.add(PlatformAuditLog(
+        actor_user_id=uuid.UUID(current_user["sub"]),
+        actor_role="super_admin",
+        tenant_id=tenant.id,
+        target_user_id=admin.id,
+        action="TENANT_ADMIN_PASSWORD_RESET",
+        reason=body.reason,
+        request_id=request_id,
+        source_ip=source_ip or (request.client.host if request.client else None),
+    ))
+    await session.commit()
+
+    try:
+        await invalidate_tenant_status_cache(tenant.id)
+    except Exception:
+        pass
+
+    return TenantAdminPasswordResetResponse(
+        message="Tenant administrator password reset successfully",
+        tenant_id=tenant.id,
+        user_id=admin.id,
+        username=admin.username,
+        email=admin.email,
+        temporary_password=temporary_password,
+        must_change_password=True,
     )
 
 
@@ -288,6 +424,8 @@ async def update_tenant(
 
     if body.is_active is not None:
         tenant.is_active = body.is_active
+        tenant.session_version += 1
+        tenant.tokens_valid_after = datetime.now(timezone.utc)
 
     if body.logo_url is not None:
         tenant.logo_url = body.logo_url.strip() or None
@@ -298,6 +436,13 @@ async def update_tenant(
 
     await session.commit()
     await session.refresh(tenant)
+
+    if body.is_active is not None:
+        # Deactivating (or reactivating) a tenant must take effect immediately —
+        # invalidate the tenant-status cache used by TenantMiddleware and force
+        # all existing sessions for this tenant to re-authenticate.
+        await invalidate_tenant_status_cache(tenant.id)
+        await invalidate_feature_cache(tenant.id)
 
     feature_map = await _get_feature_map(tenant.id, session)
     return TenantDetail(
@@ -415,7 +560,7 @@ async def create_tenant(
     2. Create PostgreSQL schema
     3. Seed plan features
     4. Run alembic upgrade head (provisions schema tables)
-    5. Create default hospital_admin user (username=hospitalAdmin, password=Admin@123)
+    5. Create default hospital_admin user (username=hospitalAdmin, password=securely generated, must change on first login)
     """
     _validate_schema_name(body.schema_name)
 
@@ -485,7 +630,10 @@ async def create_tenant(
 
     # 5. Create default hospital_admin user
     username = await _generate_admin_username(session)
-    default_password = "Admin@123"
+    # Unique, cryptographically random per tenant creation — never a fixed/predictable
+    # value. Returned exactly once in this super_admin-only response as the approved
+    # one-time credential handoff; the account must change it on first login.
+    default_password = generate_temp_password()
     admin = User(
         id=uuid.uuid4(),
         tenant_id=tenant.id,
@@ -524,7 +672,7 @@ async def delete_tenant(
     """
     Permanently delete a tenant:
     1. Delete all TenantFeature rows
-    2. Delete all User rows belonging to this tenant
+    2. Delete tenant users while preserving platform Super Admins
     3. Delete the Tenant record
     4. Drop the PostgreSQL schema (CASCADE — removes all tables)
     """
@@ -532,7 +680,9 @@ async def delete_tenant(
     schema_name = tenant.schema_name
 
     await session.execute(sa_delete(TenantFeature).where(TenantFeature.tenant_id == tenant_id))
-    await session.execute(sa_delete(User).where(User.tenant_id == tenant_id))
+    await session.execute(
+        sa_delete(User).where(User.tenant_id == tenant_id, User.role != "super_admin")
+    )
     await session.delete(tenant)
     await session.execute(text(f'DROP SCHEMA IF EXISTS "{schema_name}" CASCADE'))
     await session.commit()

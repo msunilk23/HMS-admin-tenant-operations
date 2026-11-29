@@ -9,15 +9,18 @@ from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.dependencies import get_facility_id
 from app.core.dependencies import require_role, require_feature
 from app.db.engine import get_session
 from app.models.tenant.doctor import Doctor
 from app.models.tenant.lab_order import LabOrder, LabResult, LAB_STATUS_TRANSITIONS, can_transition_lab_order
 from app.models.tenant.patient import Patient
 from app.models.tenant.visit import Visit
-from app.schemas.lab import LabOrderCreate, LabOrderRead, LabResultCreate, LabResultRead
-from app.websocket.manager import ws_manager
+from app.schemas.lab import LabOrderCreate, LabOrderRead, LabResultCreate, LabResultRead, NurseLabOrderRead, ReceptionLabOrderRead
 from app.services.audit_service import record_audit
+from app.services.clinical_visit_access import authorized_clinical_visit
+from app.services.lab_order_service import reject_duplicate_test_ids, snapshot_lab_test
+from app.websocket.manager import ws_manager
 
 router = APIRouter(dependencies=[Depends(require_feature("lab"))])
 
@@ -32,23 +35,69 @@ def validate_lab_transition(current_status: str, new_status: str) -> None:
         )
 
 
+async def _doctor_id(session: AsyncSession, current_user: dict) -> uuid.UUID:
+    doctor_id = await session.scalar(select(Doctor.id).where(
+        Doctor.user_id == uuid.UUID(current_user["sub"]),
+        Doctor.is_active.is_(True),
+    ))
+    if doctor_id is None:
+        raise HTTPException(status_code=403, detail="Doctor account is not linked to an active Doctor record")
+    return doctor_id
+
+
+async def _scoped_order(
+    session: AsyncSession,
+    *,
+    order_id: uuid.UUID,
+    facility_id: uuid.UUID,
+    current_user: dict,
+    for_update: bool = False,
+) -> LabOrder:
+    stmt = select(LabOrder).where(
+        LabOrder.id == order_id,
+        LabOrder.facility_id == facility_id,
+    )
+    if current_user.get("role") == "doctor":
+        stmt = stmt.join(Visit, Visit.id == LabOrder.visit_id).where(
+            Visit.doctor_id == await _doctor_id(session, current_user),
+        )
+    if for_update:
+        stmt = stmt.with_for_update()
+    order = await session.scalar(stmt)
+    if order is None:
+        raise HTTPException(status_code=404, detail="Lab order not found")
+    return order
+
+
 @router.post("", response_model=LabOrderRead, status_code=status.HTTP_201_CREATED)
 async def create_lab_order(
     payload: LabOrderCreate,
     session: AsyncSession = Depends(get_session),
     current_user: dict = Depends(require_role("doctor", "hospital_admin")),
+    facility_id: uuid.UUID = Depends(get_facility_id),
 ):
     """Doctor creates a lab order for a visit."""
-    visit = await session.get(Visit, payload.visit_id)
-    if not visit:
-        raise HTTPException(status_code=404, detail="Visit not found")
+    visit = await authorized_clinical_visit(
+        session, visit_id=payload.visit_id, current_user=current_user, facility_id=facility_id,
+    )
 
     patient = await session.get(Patient, visit.patient_id)
+
+    # Every test must reference an active Lab Test Master entry — the server
+    # snapshots code/name/category/sample_type/unit/reference_range/price;
+    # client-supplied values for those fields are never authoritative.
+    reject_duplicate_test_ids([item.test_id for item in payload.tests])
+    enriched_tests = [
+        await snapshot_lab_test(session, item.test_id, notes=item.notes)
+        for item in payload.tests
+    ]
+
     order = LabOrder(
         id=uuid.uuid4(),
         visit_id=payload.visit_id,
+        facility_id=visit.facility_id,
         uhid=patient.uhid if patient else None,
-        tests=[t.model_dump() for t in payload.tests],
+        tests=enriched_tests,
         status="ordered",
     )
     session.add(order)
@@ -58,6 +107,7 @@ async def create_lab_order(
         action="CREATE",
         resource_type="lab_order",
         resource_id=order.id,
+        patient_id=visit.patient_id,
         visit_id=order.visit_id,
         new_value={"status": order.status, "tests": order.tests},
     )
@@ -74,22 +124,39 @@ async def create_lab_order(
     return await _enrich_order(order, session)
 
 
-@router.get("", response_model=List[LabOrderRead])
+@router.get("")
 async def list_lab_orders(
     status_filter: Optional[str] = Query(None, alias="status"),
+    visit_id: Optional[uuid.UUID] = Query(None),
     session: AsyncSession = Depends(get_session),
     current_user: dict = Depends(require_role("nurse", "doctor", "lab_technician", "receptionist", "hospital_admin")),
+    facility_id: uuid.UUID = Depends(get_facility_id),
 ):
-    stmt = select(LabOrder).order_by(LabOrder.ordered_at.asc())
+    stmt = select(LabOrder).where(LabOrder.facility_id == facility_id).order_by(LabOrder.ordered_at.asc())
     if status_filter:
         stmt = stmt.where(LabOrder.status == status_filter)
+    if visit_id:
+        stmt = stmt.where(LabOrder.visit_id == visit_id)
 
-    # Lab technicians only need to act on orders not yet finalized.
-    # LabOrder maintains its own status independent of the OPD visit lifecycle.
+    # Doctors may only ever see lab orders for visits assigned to them —
+    # never every tenant lab order regardless of the visit_id filter above.
+    if current_user.get("role") == "doctor":
+        stmt = stmt.join(Visit, Visit.id == LabOrder.visit_id).where(
+            Visit.doctor_id == await _doctor_id(session, current_user),
+        )
+
+    # Lab technicians act on everything except fully completed/rejected orders
+    # — result_ready and verified must remain visible so they can verify and
+    # complete them; hiding result_ready here was a bug (orders disappeared
+    # right before verification).
     if current_user.get("role") == "lab_technician":
-        stmt = stmt.where(LabOrder.status.notin_(["resulted", "result_ready", "verified", "completed", "rejected"]))
+        stmt = stmt.where(LabOrder.status.notin_(["completed"]))
 
     rows = (await session.execute(stmt)).scalars().all()
+    if current_user.get("role") == "nurse":
+        return [await _nurse_projection(order, session) for order in rows]
+    if current_user.get("role") == "receptionist":
+        return [await _reception_projection(order, session) for order in rows]
     return [await _enrich_order(o, session) for o in rows]
 
 
@@ -98,16 +165,13 @@ async def update_lab_order_status(
     order_id: uuid.UUID,
     new_status: str,
     session: AsyncSession = Depends(get_session),
-    current_user: dict = Depends(require_role("nurse", "doctor", "lab_technician", "hospital_admin")),
+    current_user: dict = Depends(require_role("lab_technician", "hospital_admin")),
+    facility_id: uuid.UUID = Depends(get_facility_id),
 ):
     """Advance a lab order through its independent lifecycle."""
-    order = await session.get(LabOrder, order_id)
-    if not order:
-        raise HTTPException(status_code=404, detail="Lab order not found")
-    if new_status in ("verified", "completed") and current_user.get("role") not in (
-        "lab_technician", "hospital_admin", "super_admin"
-    ):
-        raise HTTPException(status_code=403, detail="Only lab staff can finalize lab results")
+    order = await _scoped_order(session, order_id=order_id, facility_id=facility_id, current_user=current_user, for_update=True)
+    if new_status in ("result_ready", "verified"):
+        raise HTTPException(status_code=400, detail="Use the result-entry or verification endpoint for this transition")
     validate_lab_transition(order.status, new_status)
     old_status = order.status
     now = datetime.now(timezone.utc)
@@ -124,6 +188,7 @@ async def update_lab_order_status(
         action="UPDATE",
         resource_type="lab_order",
         resource_id=order.id,
+        patient_id=(await session.get(Visit, order.visit_id)).patient_id,
         visit_id=order.visit_id,
         old_value={"status": old_status},
         new_value={"status": new_status},
@@ -145,13 +210,13 @@ async def reject_lab_order(
     order_id: uuid.UUID,
     session: AsyncSession = Depends(get_session),
     current_user: dict = Depends(require_role("lab_technician", "hospital_admin")),
+    facility_id: uuid.UUID = Depends(get_facility_id),
 ):
     """Reject a sample (contaminated/insufficient) — resets order to 'ordered' for recollection."""
-    order = await session.get(LabOrder, order_id)
-    if not order:
-        raise HTTPException(status_code=404, detail="Lab order not found")
+    order = await _scoped_order(session, order_id=order_id, facility_id=facility_id, current_user=current_user, for_update=True)
     if order.status not in ("sample_pending", "sample_collected", "processing"):
         raise HTTPException(status_code=400, detail="Can only reject after sample collection")
+    old_status = order.status
     order.status = "rejected"
     record_audit(
         session,
@@ -160,7 +225,7 @@ async def reject_lab_order(
         resource_type="lab_order",
         resource_id=order.id,
         visit_id=order.visit_id,
-        old_value={"status": order.status},
+        old_value={"status": old_status},
         new_value={"status": "rejected"},
         reason="Sample rejected",
     )
@@ -181,12 +246,11 @@ async def enter_lab_results(
     order_id: uuid.UUID,
     payload: LabResultCreate,
     session: AsyncSession = Depends(get_session),
-    current_user: dict = Depends(require_role("nurse", "doctor", "lab_technician", "hospital_admin")),
+    current_user: dict = Depends(require_role("lab_technician", "hospital_admin")),
+    facility_id: uuid.UUID = Depends(get_facility_id),
 ):
     """Enter results for a processing lab order and mark it result-ready."""
-    order = await session.get(LabOrder, order_id)
-    if not order:
-        raise HTTPException(status_code=404, detail="Lab order not found")
+    order = await _scoped_order(session, order_id=order_id, facility_id=facility_id, current_user=current_user, for_update=True)
     if order.status != "processing":
         raise HTTPException(status_code=400, detail="Results can only be entered while processing")
 
@@ -198,6 +262,7 @@ async def enter_lab_results(
         uhid=patient.uhid if patient else None,
         results=payload.results,
         notes=payload.notes,
+        critical_flags=payload.critical_flags,
         reported_by_user_id=uuid.UUID(current_user["sub"]),
     )
     session.add(result)
@@ -233,10 +298,11 @@ async def verify_lab_results(
     order_id: uuid.UUID,
     session: AsyncSession = Depends(get_session),
     current_user: dict = Depends(require_role("lab_technician", "hospital_admin")),
+    facility_id: uuid.UUID = Depends(get_facility_id),
 ):
-    order = await session.get(LabOrder, order_id)
-    if not order:
-        raise HTTPException(status_code=404, detail="Lab order not found")
+    from app.services.lab_billing_service import create_lab_invoice_if_needed
+    
+    order = await _scoped_order(session, order_id=order_id, facility_id=facility_id, current_user=current_user, for_update=True)
     validate_lab_transition(order.status, "verified")
     result = (await session.execute(
         select(LabResult).where(LabResult.lab_order_id == order_id)
@@ -257,6 +323,35 @@ async def verify_lab_results(
         old_value={"status": "result_ready"},
         new_value={"status": "verified", "verified_by_user_id": current_user.get("sub")},
     )
+    
+    # Create billing invoice for lab charges — transactional with verification:
+    # if invoice creation fails, the whole verification (status change, result
+    # verification fields, audit entry) must roll back rather than leave a
+    # verified order with no required invoice. A retry after a rollback finds
+    # the order still "result_ready" and can safely re-attempt both steps;
+    # create_lab_invoice_if_needed's own unique-constraint idempotency check
+    # guarantees only one invoice is ever created even under concurrent retries.
+    visit = await session.get(Visit, order.visit_id)
+    try:
+        await create_lab_invoice_if_needed(
+            session,
+            lab_order_id=order_id,
+            visit_id=order.visit_id,
+            tests=order.tests or [],
+            patient_id=visit.patient_id if visit else None,
+            current_user=current_user,
+        )
+    except Exception as exc:
+        import logging
+        logging.getLogger(__name__).error(
+            f"Failed to create lab invoice for order {order_id}: {exc}", exc_info=True
+        )
+        await session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Lab verification requires a billing invoice, which could not be created. No changes were saved — please retry.",
+        ) from exc
+
     await session.commit()
     await session.refresh(order)
     return await _enrich_order(order, session)
@@ -268,11 +363,13 @@ async def upload_lab_report(
     file: UploadFile = File(...),
     session: AsyncSession = Depends(get_session),
     current_user: dict = Depends(require_role("lab_technician", "hospital_admin")),
+    facility_id: uuid.UUID = Depends(get_facility_id),
 ):
     """Upload a PDF/image report file and attach it to the existing LabResult."""
     if file.content_type not in ALLOWED_MIME:
         raise HTTPException(status_code=400, detail="Only PDF, JPEG, and PNG files are allowed")
 
+    order = await _scoped_order(session, order_id=order_id, facility_id=facility_id, current_user=current_user, for_update=True)
     result = (await session.execute(
         select(LabResult).where(LabResult.lab_order_id == order_id)
     )).scalar_one_or_none()
@@ -280,7 +377,6 @@ async def upload_lab_report(
         raise HTTPException(status_code=404, detail="No result record yet — enter results first")
 
     # Build meaningful public_id: lab-reports/{UHID}_{PatientName}_{Tests}_{Date}
-    order = await session.get(LabOrder, order_id)
     visit = await session.get(Visit, order.visit_id) if order else None
     patient = await session.get(Patient, visit.patient_id) if visit else None
 
@@ -371,12 +467,14 @@ async def upload_lab_report(
 async def download_lab_report(
     order_id: uuid.UUID,
     session: AsyncSession = Depends(get_session),
-    _: dict = Depends(require_role("nurse", "doctor", "lab_technician", "receptionist", "hospital_admin", "super_admin")),
+    current_user: dict = Depends(require_role("doctor", "lab_technician", "hospital_admin")),
+    facility_id: uuid.UUID = Depends(get_facility_id),
 ):
     """Return a short-lived signed Cloudinary URL for the lab report."""
     import cloudinary.utils
     from app.core.config import settings
 
+    await _scoped_order(session, order_id=order_id, facility_id=facility_id, current_user=current_user)
     result = (await session.execute(
         select(LabResult).where(LabResult.lab_order_id == order_id)
     )).scalar_one_or_none()
@@ -416,8 +514,10 @@ async def download_lab_report(
 async def get_lab_results(
     order_id: uuid.UUID,
     session: AsyncSession = Depends(get_session),
-    _: dict = Depends(require_role("nurse", "doctor", "lab_technician", "receptionist", "hospital_admin")),
+    current_user: dict = Depends(require_role("doctor", "lab_technician", "hospital_admin")),
+    facility_id: uuid.UUID = Depends(get_facility_id),
 ):
+    await _scoped_order(session, order_id=order_id, facility_id=facility_id, current_user=current_user)
     result = (await session.execute(
         select(LabResult).where(LabResult.lab_order_id == order_id)
     )).scalar_one_or_none()
@@ -426,13 +526,60 @@ async def get_lab_results(
     return result
 
 
+async def _projection_context(order: LabOrder, session: AsyncSession) -> tuple[Visit, Patient, Optional[Doctor], Optional[LabResult]]:
+    visit = await session.get(Visit, order.visit_id)
+    if visit is None:
+        raise HTTPException(status_code=404, detail="Lab visit not found")
+    patient = await session.get(Patient, visit.patient_id)
+    if patient is None:
+        raise HTTPException(status_code=404, detail="Lab patient not found")
+    doctor = await session.get(Doctor, visit.doctor_id) if visit.doctor_id else None
+    result = await session.scalar(select(LabResult).where(LabResult.lab_order_id == order.id))
+    return visit, patient, doctor, result
+
+
+async def _nurse_projection(order: LabOrder, session: AsyncSession) -> NurseLabOrderRead:
+    visit, patient, doctor, result = await _projection_context(order, session)
+    tests = [{
+        "test_code": test.get("test_code"),
+        "test_name": test.get("test_name") or test.get("test"),
+        "sample_type": test.get("sample_type"),
+        "collection_instructions": test.get("notes"),
+    } for test in (order.tests or [])]
+    critical = bool(
+        order.status in {"verified", "completed"}
+        and result
+        and any(bool(value) for value in (result.critical_flags or {}).values())
+    )
+    return NurseLabOrderRead(
+        id=order.id, patient_id=patient.id, patient_name=f"{patient.first_name} {patient.last_name}".strip(),
+        visit_id=visit.id, appointment_id=visit.appointment_id, doctor_name=doctor.full_name if doctor else None,
+        tests=tests, ordered_at=order.ordered_at, collection_status="completed" if order.sample_collected_at else "pending",
+        sample_collected_at=order.sample_collected_at, status=order.status, critical_result=critical,
+    )
+
+
+async def _reception_projection(order: LabOrder, session: AsyncSession) -> ReceptionLabOrderRead:
+    visit, patient, _, _ = await _projection_context(order, session)
+    return ReceptionLabOrderRead(
+        id=order.id, patient_id=patient.id, patient_name=f"{patient.first_name} {patient.last_name}".strip(),
+        visit_id=visit.id, appointment_id=visit.appointment_id,
+        test_names=[test.get("test_name") or test.get("test") or "Lab test" for test in (order.tests or [])],
+        collection_completed=order.sample_collected_at is not None, status=order.status,
+    )
+
+
 async def _enrich_order(order: LabOrder, session) -> LabOrderRead:
     item = LabOrderRead.model_validate(order)
-    # Normalise tests: prescriptions store {"test_name": ...} but the lab schema uses {"test": ...}
+    # Legacy free-text prescriptions stored {"test_name": ...} with no
+    # test_id/test_code — normalise those (read-compat only) to the older
+    # {"test": ...} shape. Controlled Lab Test Master snapshots (test_id
+    # present) are left untouched so test_code/category/sample_type/unit/
+    # reference_range/price all remain visible to the frontend.
     if item.tests:
         normalised = []
         for t in item.tests:
-            if isinstance(t, dict) and "test_name" in t and "test" not in t:
+            if isinstance(t, dict) and "test_name" in t and "test" not in t and not t.get("test_id"):
                 t = {"test": t["test_name"], "notes": t.get("notes")}
             normalised.append(t)
         item.tests = normalised

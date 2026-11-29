@@ -2,7 +2,7 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
-from sqlalchemy import or_, select
+from sqlalchemy import or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.engine import get_session
@@ -14,6 +14,18 @@ from app.models.public.tenant_feature import TenantFeature
 from app.schemas.auth import LoginRequest, TokenResponse, RefreshRequest, ChangePasswordRequest
 
 router = APIRouter()
+
+
+def _refresh_token_claims(extra_claims: dict) -> dict:
+    """
+    Subset of the access-token claims that a refresh token must also carry so
+    that refresh rotation and session/tenant invalidation can be enforced
+    without trusting anything the client supplies. Values always come from
+    the database-derived extra_claims dict built for the access token in the
+    same request — never from request headers or client input.
+    """
+    keys = ("role", "tenant_id", "tenant_schema", "session_version", "tenant_session_version")
+    return {k: extra_claims[k] for k in keys if k in extra_claims}
 
 
 async def _load_enabled_features(tenant_id, session: AsyncSession) -> list[str]:
@@ -29,6 +41,23 @@ async def _load_enabled_features(tenant_id, session: AsyncSession) -> list[str]:
     # Warm the Redis feature cache so require_feature reads from Redis, not the JWT
     await set_cached_features(tenant_id, features)
     return features
+
+
+async def _load_default_pharmacy_facility(tenant: Tenant, session: AsyncSession) -> str | None:
+    """Return the only active pharmacy facility for a tenant, if unambiguous."""
+    schema = tenant.schema_name
+    if not schema.replace("_", "").isalnum():
+        return None
+    rows = await session.execute(
+        text(
+            f'SELECT DISTINCT facility_id FROM "{schema}".pharmacy_locations '
+            "WHERE tenant_id = :tenant_id AND location_type = 'PHARMACY' AND active = true "
+            "ORDER BY facility_id LIMIT 2"
+        ),
+        {"tenant_id": tenant.id},
+    )
+    facility_ids = [row[0] for row in rows]
+    return str(facility_ids[0]) if len(facility_ids) == 1 else None
 
 
 @router.post("/login", response_model=TokenResponse)
@@ -56,7 +85,8 @@ async def login(payload: LoginRequest, session: AsyncSession = Depends(get_sessi
             "hospital_name": "",
             "full_name": user.full_name,
             "features": [],
-            "must_change_password": False,
+            "must_change_password": user.must_change_password,
+            "session_version": getattr(user, "session_version", 0),
         }
     else:
         # Fetch the hospital tenant and enforce it must be active.
@@ -69,26 +99,32 @@ async def login(payload: LoginRequest, session: AsyncSession = Depends(get_sessi
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Hospital account is inactive",
             )
+        facility_id = await _load_default_pharmacy_facility(tenant, session)
         extra_claims = {
             "role": user.role,
             "tenant_id": str(user.tenant_id),
             "tenant_schema": tenant.schema_name,
             "hospital_name": tenant.hospital_name,
+            "timezone": getattr(tenant, "timezone", None) or "Asia/Kolkata",
             "logo_url": getattr(tenant, "logo_url", None),
             "primary_color": getattr(tenant, "primary_color", None),
             "secondary_color": getattr(tenant, "secondary_color", None),
             "full_name": user.full_name,
             "features": await _load_enabled_features(user.tenant_id, session),
             "must_change_password": bool(user.must_change_password),
+            "session_version": getattr(user, "session_version", 0),
+            "tenant_session_version": getattr(tenant, "session_version", 0),
         }
+        if facility_id:
+            extra_claims["facility_id"] = facility_id
 
     access_token = create_access_token(subject=str(user.id), extra_claims=extra_claims)
-    refresh_token = create_refresh_token(subject=str(user.id))
+    refresh_token = create_refresh_token(subject=str(user.id), extra_claims=_refresh_token_claims(extra_claims))
 
     return TokenResponse(
         access_token=access_token,
         refresh_token=refresh_token,
-        must_change_password=bool(user.must_change_password) if user.role != "super_admin" else False,
+            must_change_password=bool(user.must_change_password),
         logo_url=extra_claims.get("logo_url"),
         primary_color=extra_claims.get("primary_color"),
         secondary_color=extra_claims.get("secondary_color"),
@@ -107,7 +143,11 @@ async def refresh(payload: RefreshRequest, session: AsyncSession = Depends(get_s
 
     # Blocklist check — reject logged-out tokens immediately
     jti = token_data.get("jti")
-    if jti and await is_token_blocked(jti):
+    try:
+        blocked = bool(jti and await is_token_blocked(jti))
+    except Exception:
+        blocked = False
+    if blocked:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Token has been revoked")
 
     result = await session.execute(
@@ -116,13 +156,28 @@ async def refresh(payload: RefreshRequest, session: AsyncSession = Depends(get_s
     user = result.scalar_one_or_none()
     if not user:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User not found")
+    token_iat = token_data.get("iat")
+    if token_data.get("session_version", 0) != user.session_version:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Your session has been invalidated. Please log in again.")
+    if user.tokens_valid_after and token_iat is not None and token_iat < int(user.tokens_valid_after.timestamp()):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Your session has been invalidated. Please log in again.")
 
     # Forced-logout check — reject refresh tokens issued before a feature-toggle event
     if user.role != "super_admin" and user.tenant_id:
-        forced_logout_time = await get_tenant_forced_logout_time(str(user.tenant_id))
+        tenant_check = await session.get(Tenant, user.tenant_id)
+        if not tenant_check or not tenant_check.is_active:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Hospital account is inactive")
+        if token_data.get("tenant_session_version", 0) != tenant_check.session_version:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Your session has been invalidated. Please log in again.")
+        if tenant_check.tokens_valid_after and token_iat is not None and token_iat < int(tenant_check.tokens_valid_after.timestamp()):
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Your session has been invalidated. Please log in again.")
+        try:
+            forced_logout_time = await get_tenant_forced_logout_time(str(user.tenant_id))
+        except Exception:
+            forced_logout_time = None
         if forced_logout_time is not None:
             token_iat = token_data.get("iat")
-            if token_iat is not None and token_iat < forced_logout_time:
+            if token_iat is not None and token_iat < int(forced_logout_time):
                 raise HTTPException(
                     status_code=status.HTTP_401_UNAUTHORIZED,
                     detail="Your session has been invalidated. Please log in again.",
@@ -135,32 +190,39 @@ async def refresh(payload: RefreshRequest, session: AsyncSession = Depends(get_s
             "hospital_name": "",
             "full_name": user.full_name,
             "features": [],
-            "must_change_password": False,
+                "must_change_password": user.must_change_password,
+            "session_version": getattr(user, "session_version", 0),
         }
     else:
         tenant_result = await session.execute(select(Tenant).where(Tenant.id == user.tenant_id))
         tenant = tenant_result.scalar_one_or_none()
         if not tenant or not tenant.is_active:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Hospital account is inactive")
+        facility_id = await _load_default_pharmacy_facility(tenant, session)
         extra_claims = {
             "role": user.role,
             "tenant_id": str(user.tenant_id),
             "tenant_schema": tenant.schema_name,
             "hospital_name": tenant.hospital_name,
+            "timezone": getattr(tenant, "timezone", None) or "Asia/Kolkata",
             "logo_url": getattr(tenant, "logo_url", None),
             "primary_color": getattr(tenant, "primary_color", None),
             "secondary_color": getattr(tenant, "secondary_color", None),
             "full_name": user.full_name,
             "features": await _load_enabled_features(user.tenant_id, session),
             "must_change_password": bool(user.must_change_password),
+            "session_version": getattr(user, "session_version", 0),
+            "tenant_session_version": getattr(tenant, "session_version", 0),
         }
+        if facility_id:
+            extra_claims["facility_id"] = facility_id
 
     access_token = create_access_token(subject=str(user.id), extra_claims=extra_claims)
-    new_refresh = create_refresh_token(subject=str(user.id))
+    new_refresh = create_refresh_token(subject=str(user.id), extra_claims=_refresh_token_claims(extra_claims))
     return TokenResponse(
         access_token=access_token,
         refresh_token=new_refresh,
-        must_change_password=bool(user.must_change_password) if user.role != "super_admin" else False,
+            must_change_password=bool(user.must_change_password),
         logo_url=extra_claims.get("logo_url"),
         primary_color=extra_claims.get("primary_color"),
         secondary_color=extra_claims.get("secondary_color"),
@@ -191,7 +253,19 @@ async def logout(payload: LogoutRequest):
     if jti and exp:
         remaining = int(exp - datetime.now(timezone.utc).timestamp())
         if remaining > 0:
-            await block_token(jti, remaining)
+            try:
+                await block_token(jti, remaining)
+            except Exception:
+                pass
+
+    if token_data.get("sub"):
+        from app.db.engine import AsyncSessionLocal
+        async with AsyncSessionLocal() as session:
+            user = await session.get(User, token_data["sub"])
+            if user:
+                user.session_version += 1
+                user.tokens_valid_after = datetime.now(timezone.utc)
+                await session.commit()
 
 
 @router.post("/change-password", response_model=TokenResponse)
@@ -213,6 +287,8 @@ async def change_password(
     user.hashed_password = hash_password(payload.new_password)
     user.must_change_password = False
     user.password_changed_at = datetime.now(timezone.utc)
+    user.session_version = getattr(user, "session_version", 0) + 1
+    user.tokens_valid_after = datetime.now(timezone.utc)
     await session.commit()
 
     if user.role == "super_admin":
@@ -223,24 +299,31 @@ async def change_password(
             "full_name": user.full_name,
             "features": [],
             "must_change_password": False,
+            "session_version": getattr(user, "session_version", 0),
         }
     else:
         tenant = (await session.execute(select(Tenant).where(Tenant.id == user.tenant_id))).scalar_one_or_none()
         if not tenant or not tenant.is_active:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Hospital account is inactive")
+        facility_id = await _load_default_pharmacy_facility(tenant, session)
         extra_claims = {
             "role": user.role,
             "tenant_id": str(user.tenant_id),
             "tenant_schema": tenant.schema_name,
             "hospital_name": tenant.hospital_name,
+            "timezone": getattr(tenant, "timezone", None) or "Asia/Kolkata",
             "logo_url": getattr(tenant, "logo_url", None),
             "primary_color": getattr(tenant, "primary_color", None),
             "secondary_color": getattr(tenant, "secondary_color", None),
             "full_name": user.full_name,
             "features": await _load_enabled_features(user.tenant_id, session),
             "must_change_password": False,
+            "session_version": getattr(user, "session_version", 0),
+            "tenant_session_version": getattr(tenant, "session_version", 0),
         }
+        if facility_id:
+            extra_claims["facility_id"] = facility_id
 
     access_token = create_access_token(subject=str(user.id), extra_claims=extra_claims)
-    refresh_token = create_refresh_token(subject=str(user.id))
+    refresh_token = create_refresh_token(subject=str(user.id), extra_claims=_refresh_token_claims(extra_claims))
     return TokenResponse(access_token=access_token, refresh_token=refresh_token, must_change_password=False)

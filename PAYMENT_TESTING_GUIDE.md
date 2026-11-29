@@ -27,7 +27,7 @@ RAZORPAY_WEBHOOK_SECRET: ✓ SET
 ```
 
 **If you see:**
-- ❌ `RAZORPAY_KEY_ID: ❌ NOT SET` → Environment variables not loaded in container
+- ❌ `RAZORPAY_KEY_ID: <configured-in-environment>
   - **Solution:** Check docker-compose.yml has `env_file: - ../.env`
   - Rebuild: `docker-compose build --no-cache && docker-compose up`
 
@@ -94,7 +94,7 @@ Pharmacy bill: Razorpay order created: {...}
 Pharmacy bill: Set razorpay_order_id=... on invoice
 Pharmacy bill: Committed razorpay_order_id to DB
 Pharmacy bill: Refreshed invoice - razorpay_order_id=..., status=draft
-Pharmacy bill: Broadcasting payload - {"event": "payment_request", "razorpay_key_id": "rzp_test_...", "razorpay_order_id": "...", "invoice_id": "...", "tenant": "..."}
+Pharmacy bill: Broadcasting payload - {"event": "payment_request", "razorpay_key_id": "<configured-in-environment>", "razorpay_order_id": "...", "invoice_id": "...", "tenant": "..."}
 Pharmacy bill: Broadcasted payment_request to POS
 ```
 

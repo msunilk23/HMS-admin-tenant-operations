@@ -16,6 +16,8 @@ import { labService } from '@/services/labService'
 import { useWebSocket } from '@/hooks/useWebSocket'
 import type { Visit, Vitals, PatientHistoryItem, Consultation } from '@/types/common'
 import ClinicalAlertBanner from '@/components/shared/ClinicalAlertBanner'
+import { masterDataService, type ICD10Code } from '@/services/masterDataService'
+import CompleteConsultationDialog from '@/components/shared/CompleteConsultationDialog'
 
 function PriorityBadge({ priority }: { priority?: string }) {
   if (!priority || priority === 'normal') return null
@@ -44,10 +46,77 @@ const consultSchema = z.object({
   diagnoses: z.array(z.object({
     code: z.string(),
     description: z.string(),
+    master_id: z.string().optional(),
+    free_text: z.boolean().optional(),
   })).optional(),
+  free_text_diagnosis_reason: z.string().optional(),
+}).superRefine((data, ctx) => {
+  if (data.diagnoses?.some(d => !d.free_text && (!d.code.trim() || !d.master_id))) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['diagnoses'], message: 'Select an ICD-10 diagnosis from the results' })
+  }
+  if (data.diagnoses?.some(d => d.free_text) && !data.free_text_diagnosis_reason?.trim()) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['free_text_diagnosis_reason'], message: 'Reason is required for free-text diagnosis' })
+  }
 })
 
 type ConsultForm = z.infer<typeof consultSchema>
+
+function consultationErrorMessage(error: unknown): string {
+  const response = (error as { response?: { status?: number; data?: { detail?: unknown }; headers?: Record<string, string> } })?.response
+  const detail = response?.data?.detail
+  const message = typeof detail === 'string'
+    ? detail
+    : Array.isArray(detail)
+      ? detail.map(item => typeof item === 'string' ? item : (item as { msg?: string })?.msg ?? 'Invalid value').join(' ')
+      : 'Consultation could not be saved.'
+  if (response?.status === 500) {
+    const requestId = response.headers?.['x-request-id'] ?? response.headers?.['x-correlation-id']
+    return `${message}${requestId ? ` Reference: ${requestId}` : ''}`
+  }
+  return response?.status ? `${message} (HTTP ${response.status})` : message
+}
+
+/**
+ * A completed consultation cannot be re-completed; the backend rejects the
+ * replay with 400. Treat this specific case as an idempotent success so a
+ * client-side retry (e.g. after a dropped response) never surfaces as an error.
+ */
+function isAlreadyCompletedReplay(error: unknown): boolean {
+  const response = (error as { response?: { status?: number; data?: { detail?: unknown } } })?.response
+  if (response?.status !== 400) return false
+  const detail = response?.data?.detail
+  return typeof detail === 'string' && /cannot be silently overwritten|already completed/i.test(detail)
+}
+
+function DiagnosisSelector({ index, value, setValue }: { index: number; value: string; setValue: (name: `diagnoses.${number}.${'code' | 'description' | 'master_id' | 'free_text'}`, value: string | boolean) => void }) {
+  const [query, setQuery] = useState(value ?? '')
+  const [freeText, setFreeText] = useState(false)
+  const { data = [] } = useQuery({
+    queryKey: ['icd10-search', query],
+    queryFn: () => masterDataService.searchIcd10(query),
+    enabled: query.trim().length >= 2 && !freeText,
+    staleTime: 30_000,
+  })
+  return (
+    <div className="flex-1 relative">
+      <input
+        value={query}
+        onChange={e => { setQuery(e.target.value); setValue(`diagnoses.${index}.description`, e.target.value); setValue(`diagnoses.${index}.code`, ''); setValue(`diagnoses.${index}.master_id`, ''); setValue(`diagnoses.${index}.free_text`, freeText) }}
+        placeholder={freeText ? 'Free-text diagnosis' : 'Search ICD-10 code or description'}
+        className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm"
+      />
+      <div className="flex gap-2 mt-1">
+        <button type="button" className="text-xs text-primary hover:underline" onClick={() => { setFreeText(false); setValue(`diagnoses.${index}.free_text`, false) }}>Controlled ICD-10</button>
+        <button type="button" className="text-xs text-amber-700 hover:underline" onClick={() => { setFreeText(true); setQuery(''); setValue(`diagnoses.${index}.code`, 'FREE_TEXT'); setValue(`diagnoses.${index}.description`, ''); setValue(`diagnoses.${index}.free_text`, true) }}>Free-text diagnosis</button>
+      </div>
+      {!freeText && data.length > 0 && (
+        <div className="absolute z-10 left-0 right-0 mt-1 bg-white border border-gray-200 rounded-lg shadow-lg max-h-48 overflow-auto">
+          {data.map((item: ICD10Code) => <button type="button" key={item.id} className="block w-full text-left px-3 py-2 hover:bg-blue-50 text-sm" onClick={() => { setQuery(`${item.code} — ${item.description}`); setValue(`diagnoses.${index}.code`, item.code); setValue(`diagnoses.${index}.description`, item.description); setValue(`diagnoses.${index}.master_id`, item.id); setValue(`diagnoses.${index}.free_text`, false) }}><strong>{item.code}</strong> — {item.description}</button>)}
+        </div>
+      )}
+    </div>
+  )
+}
 
 function ReportButton({ orderId }: { orderId: string }) {
   const [loading, setLoading] = useState(false)
@@ -79,6 +148,8 @@ export default function ConsultationPage() {
   const [vitals, setVitals] = useState<Vitals | null>(null)
   const [completedOpen, setCompletedOpen] = useState(false)
   const [activeTab, setActiveTab] = useState<'consultation' | 'history'>('consultation')
+  const [showCompleteDialog, setShowCompleteDialog] = useState(false)
+  const [completionSummary, setCompletionSummary] = useState<{ patientName: string } | null>(null)
   const qc = useQueryClient()
   const navigate = useNavigate()
   const location = useLocation()
@@ -138,6 +209,8 @@ export default function ConsultationPage() {
     handleSubmit,
     control,
     reset,
+    setValue,
+    watch,
     formState: { errors },
   } = useForm<ConsultForm>({ resolver: zodResolver(consultSchema) })
 
@@ -177,6 +250,7 @@ export default function ConsultationPage() {
         notes: consult?.notes ?? '',
         follow_up_date: consult?.follow_up_date ?? '',
         diagnoses: (consult?.diagnosis_icd10 as { code: string; description: string }[]) ?? [],
+        free_text_diagnosis_reason: '',
       })
     } catch {
       setVitals(null)
@@ -210,14 +284,14 @@ export default function ConsultationPage() {
     await selectVisit(v)
   }
 
-  const { mutate: saveConsultation, isPending } = useMutation({
+  const { mutate: saveConsultation, isPending, error: saveError } = useMutation({
     mutationFn: (data: ConsultForm) => {
       // If diagnoses is present but all entries are empty, treat as null
-      let cleanedDiagnoses = data.diagnoses
-      if (Array.isArray(cleanedDiagnoses)) {
-        cleanedDiagnoses = cleanedDiagnoses.filter(d => d.code.trim() || d.description.trim())
-        if (cleanedDiagnoses.length === 0) cleanedDiagnoses = undefined
-      }
+      const cleanedDiagnoses = (data.diagnoses ?? [])
+        .filter(d => d.code?.trim() || d.description.trim())
+        .map(d => d.free_text
+          ? { description: d.description.trim(), free_text: true }
+          : { code: d.code?.trim() ?? '', description: d.description.trim(), master_id: d.master_id, free_text: false })
       const payload = {
         visit_id: selectedVisit!.id,
         chief_complaint: data.chief_complaint,
@@ -225,7 +299,8 @@ export default function ConsultationPage() {
         examination: data.examination,
         notes: data.notes,
         follow_up_date: data.follow_up_date || undefined,
-        diagnosis_icd10: cleanedDiagnoses,
+        diagnosis_icd10: cleanedDiagnoses.length > 0 ? cleanedDiagnoses : undefined,
+        free_text_diagnosis_reason: data.free_text_diagnosis_reason,
       }
       // Use PATCH if consultation already exists (editing), POST if new
       return existingConsultation
@@ -237,6 +312,53 @@ export default function ConsultationPage() {
       navigate(`/doctor/prescription/${selectedVisit!.id}`)
     },
   })
+
+  // Path B: complete the consultation directly from this page (no prescription/Lab order required).
+  const { mutate: completeConsultation, isPending: isCompleting, error: completeError, reset: resetCompleteError } = useMutation({
+    mutationFn: (data: ConsultForm) => {
+      const cleanedDiagnoses = (data.diagnoses ?? [])
+        .filter(d => d.code?.trim() || d.description.trim())
+        .map(d => d.free_text
+          ? { description: d.description.trim(), free_text: true }
+          : { code: d.code?.trim() ?? '', description: d.description.trim(), master_id: d.master_id, free_text: false })
+      const payload = {
+        visit_id: selectedVisit!.id,
+        chief_complaint: data.chief_complaint,
+        history: data.history,
+        examination: data.examination,
+        notes: data.notes,
+        follow_up_date: data.follow_up_date || undefined,
+        diagnosis_icd10: cleanedDiagnoses.length > 0 ? cleanedDiagnoses : undefined,
+        free_text_diagnosis_reason: data.free_text_diagnosis_reason,
+        status: 'completed' as const,
+      }
+      return existingConsultation
+        ? consultationService.update(selectedVisit!.id, payload)
+        : consultationService.create(payload)
+    },
+    onSuccess: () => {
+      const patientName = selectedVisit?.patient_name ?? 'Patient'
+      qc.invalidateQueries({ queryKey: ['visits'] })
+      setShowCompleteDialog(false)
+      setCompletionSummary({ patientName })
+      setSelectedVisit(null)
+      setExistingConsultation(null)
+      reset()
+    },
+    onError: (error) => {
+      if (isAlreadyCompletedReplay(error)) {
+        const patientName = selectedVisit?.patient_name ?? 'Patient'
+        qc.invalidateQueries({ queryKey: ['visits'] })
+        setShowCompleteDialog(false)
+        setCompletionSummary({ patientName })
+        setSelectedVisit(null)
+        setExistingConsultation(null)
+        reset()
+      }
+    },
+  })
+
+  const isConsultationCompleted = existingConsultation?.status === 'completed'
 
   return (
     <div className="p-6 space-y-6 flex gap-6">
@@ -393,7 +515,24 @@ export default function ConsultationPage() {
           )}
         </div>
 
-        {!selectedVisit ? (
+        {!selectedVisit && completionSummary ? (
+          <div role="status" className="bg-emerald-50 border border-emerald-200 rounded-xl p-8 space-y-3">
+            <h2 className="text-lg font-semibold text-emerald-800">Consultation completed</h2>
+            <ul className="text-sm text-emerald-800 space-y-1 list-disc pl-5">
+              <li>Consultation completed for {completionSummary.patientName}.</li>
+              <li>OPD visit closed.</li>
+              <li>Patient routing created.</li>
+              <li>Document generation pending — available for reception printing when generated.</li>
+            </ul>
+            <button
+              type="button"
+              onClick={() => setCompletionSummary(null)}
+              className="bg-primary text-white px-4 py-2 rounded-lg text-sm font-medium hover:bg-primary/90"
+            >
+              Back to Doctor queue
+            </button>
+          </div>
+        ) : !selectedVisit ? (
           <div className="bg-white rounded-xl border border-gray-200 p-12 text-center text-gray-400">
             Select a patient from the list to begin consultation
           </div>
@@ -402,6 +541,11 @@ export default function ConsultationPage() {
         ) : (
           <>
             <ClinicalAlertBanner patientId={selectedVisit.patient_id} />
+            {isConsultationCompleted && (
+              <div role="status" className="bg-emerald-50 border border-emerald-200 rounded-xl p-4 text-sm text-emerald-800">
+                This consultation is completed and the Visit is closed. Further clinical changes require the controlled amendment workflow.
+              </div>
+            )}
             {/* Vitals summary */}
             {vitals && (
               <div className="bg-gradient-to-r from-blue-50 to-indigo-50 border border-blue-100 rounded-xl p-4">
@@ -413,12 +557,22 @@ export default function ConsultationPage() {
                   <VitalChip label="Pulse" value={vitals.pulse?.toString() ?? '—'} unit="bpm" />
                   <VitalChip label="Weight" value={vitals.weight?.toString() ?? '—'} unit="kg" />
                   <VitalChip label="Height" value={vitals.height?.toString() ?? '—'} unit="cm" />
+                  <VitalChip label="BMI" value={vitals.bmi?.toString() ?? '—'} unit="kg/m²" />
+                  <VitalChip label="Respiratory Rate" value={vitals.respiratory_rate?.toString() ?? '—'} unit="/min" />
+                  <VitalChip label="Pain" value={vitals.pain_score?.toString() ?? '—'} unit="/10" />
+                </div>
+                <div className="mt-3 grid grid-cols-1 md:grid-cols-2 gap-2 text-xs text-gray-700">
+                  <p><span className="font-medium">Chief complaint:</span> {vitals.chief_complaint ?? '—'}</p>
+                  <p><span className="font-medium">Allergies:</span> {vitals.known_no_allergies ? 'Known no allergies' : vitals.allergies ?? '—'}</p>
+                  <p className="md:col-span-2"><span className="font-medium">Nurse notes:</span> {vitals.nurse_notes ?? '—'}</p>
                 </div>
               </div>
             )}
 
             {/* SOAP form */}
             <form onSubmit={handleSubmit(d => saveConsultation(d))} className="space-y-5 bg-white rounded-xl border border-gray-200 p-6">
+              <fieldset disabled={isConsultationCompleted} className="space-y-5">
+              {saveError && <p className="text-sm text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">{consultationErrorMessage(saveError)}</p>}
               <SoapField label="Chief Complaint *" error={errors.chief_complaint?.message}>
                 <textarea {...register('chief_complaint')} rows={2}
                   className={txtCls(!!errors.chief_complaint)}
@@ -449,12 +603,10 @@ export default function ConsultationPage() {
                 <div className="space-y-2">
                   {diagFields.map((field, i) => (
                     <div key={field.id} className="flex gap-2 items-start">
-                      <input {...register(`diagnoses.${i}.code`)}
-                        placeholder="ICD code (e.g. J06.9)"
-                        className="w-36 border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary/30" />
-                      <input {...register(`diagnoses.${i}.description`)}
-                        placeholder="Description"
-                        className="flex-1 border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary/30" />
+                      <input type="hidden" {...register(`diagnoses.${i}.code`)} />
+                      <input type="hidden" {...register(`diagnoses.${i}.master_id`)} />
+                      <input type="hidden" {...register(`diagnoses.${i}.free_text`)} />
+                      <DiagnosisSelector index={i} value={[watch(`diagnoses.${i}.code`), watch(`diagnoses.${i}.description`)].filter(Boolean).join(' — ')} setValue={setValue} />
                       <button type="button" onClick={() => removeDiag(i)}
                         className="text-gray-400 hover:text-red-500 mt-2">
                         <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -464,6 +616,9 @@ export default function ConsultationPage() {
                     </div>
                   ))}
                 </div>
+                {diagFields.some((_, i) => watch(`diagnoses.${i}.free_text`)) && (
+                  <textarea {...register('free_text_diagnosis_reason')} rows={2} placeholder="Reason for using free-text diagnosis (required)" className="mt-2 w-full border border-amber-300 rounded-lg px-3 py-2 text-sm bg-amber-50" />
+                )}
               </div>
 
               <SoapField label="Clinical Notes / Instructions">
@@ -482,12 +637,28 @@ export default function ConsultationPage() {
                   className="border border-gray-300 text-gray-700 px-5 py-2.5 rounded-lg text-sm font-medium hover:bg-gray-50">
                   Cancel
                 </button>
-                <button type="submit" disabled={isPending}
+                <button type="submit" disabled={isPending || isCompleting}
                   className="bg-primary text-white px-6 py-2.5 rounded-lg text-sm font-medium hover:bg-primary/90 disabled:opacity-60">
                   {isPending ? 'Saving…' : 'Save & Write Prescription →'}
                 </button>
+                <button
+                  type="button"
+                  disabled={isPending || isCompleting}
+                  onClick={handleSubmit(() => { resetCompleteError(); setShowCompleteDialog(true) })}
+                  className="bg-emerald-700 text-white px-6 py-2.5 rounded-lg text-sm font-medium hover:bg-emerald-800 disabled:opacity-60"
+                >
+                  Complete Consultation
+                </button>
               </div>
+              </fieldset>
             </form>
+            <CompleteConsultationDialog
+              open={showCompleteDialog}
+              isSubmitting={isCompleting}
+              errorMessage={completeError ? consultationErrorMessage(completeError) : undefined}
+              onCancel={() => { if (!isCompleting) setShowCompleteDialog(false) }}
+              onConfirm={handleSubmit(d => completeConsultation(d))}
+            />
           </>
         )}
       </div>
@@ -630,7 +801,7 @@ function PatientHistoryPanel({ history, loading }: { history: PatientHistoryItem
                         <div key={i} className="border border-gray-100 rounded-lg p-3">
                           <div className="flex items-center justify-between mb-1.5">
                             <p className="text-xs font-medium text-gray-700">
-                              {lo.tests?.map((t: { test: string }) => t.test).join(', ') || 'Lab tests'}
+                              {lo.tests?.map((t: { test?: string; test_name?: string }) => t.test_name || t.test).join(', ') || 'Lab tests'}
                             </p>
                             {lo.status === 'resulted'
                               ? <span className="text-xs px-2 py-0.5 rounded-full font-medium bg-green-100 text-green-700">Results available</span>

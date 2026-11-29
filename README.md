@@ -45,11 +45,9 @@ alembic upgrade head
 python -m app.scripts.seed
 ```
 
-Default credentials after seed:
-- **Hospital Admin**: `admin@shankar-hospital.in` / `ChangeMe@123`
-- **Super Admin**: `superadmin@smarthosp.in` / `SuperAdmin@123`
-
-> ⚠️ Change these passwords immediately after first login.
+The seed command generates unique temporary passwords for the Hospital Admin
+and Super Admin and prints them exactly once. Store them securely and change
+them immediately after the first login; fixed seed passwords are not supported.
 
 ### 5. Install frontend dependencies (local dev)
 
@@ -57,6 +55,24 @@ Default credentials after seed:
 cd frontend
 npm install
 npm run dev
+```
+
+### 6. Run Task 7 browser verification
+
+The controlled ICD-10 and medicine workflow uses an isolated PostgreSQL
+tenant fixture and the real backend master-data APIs. It does not depend on
+development seed records.
+
+```bash
+cd frontend
+npm ci
+npx playwright install chromium
+npm run e2e
+```
+
+The fixture is created by `backend/tests/e2e_seed_task7.py` and cleaned up by
+Playwright global teardown. The focused CI workflow is
+.github/workflows/task7-e2e.yml.
 ```
 
 ---

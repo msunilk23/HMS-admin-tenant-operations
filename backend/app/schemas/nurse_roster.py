@@ -37,6 +37,7 @@ class NurseRosterUpdate(BaseModel):
     substitute_user_id: Optional[uuid.UUID] = None
     substitution_reason: Optional[str] = None
     is_active: Optional[bool] = None
+    reason: Optional[str] = None  # audit-only note (e.g. why deactivated) — not persisted on the row
 
     @field_validator("shift")
     @classmethod
@@ -48,6 +49,7 @@ class NurseRosterUpdate(BaseModel):
 
 class NurseRosterRead(BaseModel):
     id: uuid.UUID
+    facility_id: uuid.UUID
     user_id: uuid.UUID
     roster_date: date
     shift: str
@@ -61,7 +63,21 @@ class NurseRosterRead(BaseModel):
     created_at: datetime
     updated_at: datetime
     nurse_name: Optional[str] = None
+    substitute_name: Optional[str] = None
     department_name: Optional[str] = None
     doctor_name: Optional[str] = None
+
+    model_config = {"from_attributes": True}
+
+
+class NurseRosterAuditRead(BaseModel):
+    id: uuid.UUID
+    user_id: Optional[uuid.UUID] = None
+    action: str
+    resource_id: Optional[str] = None
+    old_value: Optional[dict] = None
+    new_value: Optional[dict] = None
+    reason: Optional[str] = None
+    timestamp: datetime
 
     model_config = {"from_attributes": True}

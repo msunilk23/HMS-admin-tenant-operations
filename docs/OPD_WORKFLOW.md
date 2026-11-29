@@ -376,3 +376,51 @@ The workflow must allow calculation of:
 * Billing wait
 
 These metrics will later support Smart Hospital optimization.
+
+---
+
+# 11.1 Pharmacy Prescription and Stock Boundary
+
+The Pharmacy lifecycle above remains independent of Visit status. The expanded Pharmacy implementation adds a strict separation between clinical prescription and hospital fulfillment.
+
+```text
+Doctor Prescription
+       ↓
+Active/prescribable formulary medicine?
+       ├── No  → controlled non-formulary/free-text exception if policy permits
+       └── Yes → prescription remains valid
+                    ↓
+              Hospital stock check
+                 ┌──┴──┐
+           Available   Unavailable
+               ↓           ↓
+         Pharmacy       Patient may
+         fulfillment    purchase outside
+```
+
+**Hard rule:** inventory availability is never a clinical prescription validation rule.
+
+Therefore:
+
+- zero stock must not block Save Prescription;
+- prescribed quantity must not be reduced to hospital stock;
+- substitution must not occur silently;
+- stock must not be deducted at prescription creation;
+- partial/no internal fulfillment must preserve the original prescription;
+- outside purchase is a fulfillment outcome, not a prescription failure.
+
+For supported unit medicines, prescription quantity should be automatically calculated from frequency and duration, with controlled/audited override.
+
+## PF-1 Post-Consultation Routing
+
+Completing a finalized consultation closes the OPD Visit and completes its
+QueueToken in one transaction. It creates one routing journey for the Visit;
+Pharmacy, Lab, and Billing steps are independent and begin as
+`AWAITING_PATIENT`. They do not enter active department queues until an
+authorized staff member confirms presentation.
+
+The persisted presentation window defaults to 30 minutes and becomes
+`NOT_PRESENTED` after expiry. That outcome does not mean refusal or external
+fulfilment. Late presentation is explicit and becomes `PRESENTED_LATE` after
+the source prescription or Lab order is revalidated. The legacy dispatch route
+is deprecated and only adapts verified clients to these PF-1 operations.

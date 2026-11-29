@@ -6,12 +6,22 @@
  * then saves → visit moves to prescription_done → billing queue
  */
 import { useParams, useNavigate } from 'react-router-dom'
+import { useState, useEffect } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useForm, useFieldArray, Controller } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
-import { visitService } from '@/services/visitService'
+import { visitService, consultationService } from '@/services/visitService'
 import { prescriptionService } from '@/services/clinicalService'
+import { masterDataService, type FormularyMedicineSearchResult, type LabTestMaster } from '@/services/masterDataService'
+import CompleteConsultationDialog from '@/components/shared/CompleteConsultationDialog'
+
+function completionErrorMessage(error: unknown): string {
+  const response = (error as { response?: { status?: number; data?: { detail?: unknown } } })?.response
+  const detail = response?.data?.detail
+  const message = typeof detail === 'string' ? detail : 'Consultation could not be completed.'
+  return response?.status ? `${message} (HTTP ${response.status})` : message
+}
 
 const PRESET_FREQUENCIES: { value: string; label: string }[] = [
   { value: 'OD',  label: 'OD — Once Daily' },
@@ -80,19 +90,90 @@ const DURATIONS = ['1 day', '3 days', '5 days', '7 days', '10 days', '14 days', 
 const FOOD_INSTRUCTIONS = ['Before Food', 'After Food', 'With Food', 'N/A'] as const
 
 const medicineSchema = z.object({
-  name: z.string().min(1, 'Drug name required'),
+  name: z.string().min(1, 'Select a medicine'),
+  medicine_master_id: z.string().optional(),
+  medicine_product_id: z.string().optional(),
+  is_free_text: z.boolean().default(false),
+  free_text_reason: z.string().optional(),
+  strength: z.string().optional(),
+  dosage_form: z.string().optional(),
   dose: z.string().min(1, 'Dose required'),
   frequency: z.string().min(1, 'Frequency required'),
   food_instruction: z.enum(FOOD_INSTRUCTIONS).default('N/A'),
   duration: z.string().min(1, 'Duration required'),
+  quantity: z.string().optional(),
+  quantity_override_reason: z.string().optional(),
   route: z.string().default('oral'),
+  notes: z.string().optional(),
+}).superRefine((item, ctx) => {
+  if (item.medicine_product_id && item.is_free_text) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Choose a formulary medicine or free text', path: ['medicine_product_id'] })
+  }
+  if (!item.medicine_product_id && !item.medicine_master_id && !item.is_free_text) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Select a medicine or choose free text', path: ['medicine_product_id'] })
+  }
+  if (item.is_free_text && !item.free_text_reason?.trim()) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Reason required for free-text medicine', path: ['free_text_reason'] })
+  }
+})
+
+function MedicineSelector({ index, value, departmentId, setValue }: { index: number; value: string; departmentId?: string; setValue: (name: string, value: string | boolean) => void }) {
+  const [query, setQuery] = useState(value ?? '')
+  const { data = [] } = useQuery({
+    queryKey: ['formulary-medicine-search', query, departmentId],
+    queryFn: () => masterDataService.searchFormularyMedicines(query, departmentId),
+    enabled: query.trim().length >= 2,
+    staleTime: 30_000,
+  })
+  return <div className="relative"><input value={query} onChange={e => { setQuery(e.target.value); setValue(`medicines.${index}.medicine_product_id`, ''); setValue(`medicines.${index}.name`, e.target.value) }} placeholder="Search formulary generic, brand or composition" className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm" />{data.length > 0 && <div className="absolute z-10 left-0 right-0 mt-1 bg-white border border-gray-200 rounded-lg shadow-lg max-h-48 overflow-auto">{data.map((item: FormularyMedicineSearchResult) => <button type="button" key={item.medicine_product_id} className="block w-full text-left px-3 py-2 hover:bg-blue-50 text-sm" onClick={() => { setQuery(`${item.generic_name}${item.brand_name ? ` (${item.brand_name})` : ''} ${item.strength ?? ''} ${item.dosage_form_name}`); setValue(`medicines.${index}.name`, item.brand_name || item.generic_name); setValue(`medicines.${index}.medicine_product_id`, item.medicine_product_id); setValue(`medicines.${index}.medicine_master_id`, ''); setValue(`medicines.${index}.strength`, item.strength ?? ''); setValue(`medicines.${index}.dosage_form`, item.dosage_form_name); setValue(`medicines.${index}.is_free_text`, false); setValue(`medicines.${index}.free_text_reason`, '') }}><strong>{item.generic_name}</strong>{item.brand_name ? ` · ${item.brand_name}` : ''} · {item.strength || 'unspecified'} · {item.dosage_form_name}</button>)}</div>}</div>
+}
+
+const labTestSchema = z.object({
+  test_id: z.string().min(1, 'Select a lab test'),
+  test_name: z.string().optional(),
+  test_code: z.string().optional(),
   notes: z.string().optional(),
 })
 
-const labTestSchema = z.object({
-  test_name: z.string().min(1, 'Test name required'),
-  notes: z.string().optional(),
-})
+function LabTestSelector({ index, value, excludeTestIds, setValue }: { index: number; value: string; excludeTestIds: string[]; setValue: (name: string, value: string) => void }) {
+  const [query, setQuery] = useState(value ?? '')
+  const { data = [] } = useQuery({
+    queryKey: ['lab-test-search', query],
+    queryFn: () => masterDataService.searchLabTests(query),
+    enabled: query.trim().length >= 2,
+    staleTime: 30_000,
+  })
+  const results = data.filter(item => !excludeTestIds.includes(item.id))
+  return (
+    <div className="relative">
+      <input
+        value={query}
+        onChange={e => { setQuery(e.target.value); setValue(`lab_tests.${index}.test_id`, ''); setValue(`lab_tests.${index}.test_name`, e.target.value) }}
+        placeholder="Search lab test by code, name, or category"
+        className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm"
+      />
+      {results.length > 0 && (
+        <div className="absolute z-10 left-0 right-0 mt-1 bg-white border border-gray-200 rounded-lg shadow-lg max-h-48 overflow-auto">
+          {results.map((item: LabTestMaster) => (
+            <button
+              type="button"
+              key={item.id}
+              className="block w-full text-left px-3 py-2 hover:bg-blue-50 text-sm"
+              onClick={() => {
+                setQuery(`${item.code} — ${item.name}`)
+                setValue(`lab_tests.${index}.test_id`, item.id)
+                setValue(`lab_tests.${index}.test_name`, item.name)
+                setValue(`lab_tests.${index}.test_code`, item.code)
+              }}
+            >
+              <strong>{item.code}</strong> · {item.name}{item.category ? ` · ${item.category}` : ''}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
 
 const rxSchema = z.object({
   medicines: z.array(medicineSchema),
@@ -106,6 +187,13 @@ const rxSchema = z.object({
       path: ['_form'],
     })
   }
+  const seenTestIds = new Set<string>()
+  data.lab_tests.forEach((test, i) => {
+    if (test.test_id && seenTestIds.has(test.test_id)) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'This test is already added to this order', path: ['lab_tests', i, 'test_id'] })
+    }
+    seenTestIds.add(test.test_id)
+  })
 })
 
 type RxForm = z.infer<typeof rxSchema>
@@ -116,6 +204,8 @@ export default function PrescriptionPage() {
   // When the doctor comes back from here, we want to resume editing that consultation
   const backToConsultation = () => navigate('/doctor/consultation', { state: { resumeVisitId: visitId } })
   const qc = useQueryClient()
+  const [showCompleteDialog, setShowCompleteDialog] = useState(false)
+  const [completionSummary, setCompletionSummary] = useState(false)
 
   const { data: visit } = useQuery({
     queryKey: ['visit', visitId],
@@ -127,6 +217,9 @@ export default function PrescriptionPage() {
     register,
     handleSubmit,
     control,
+    reset,
+    setValue,
+    watch,
     formState: { errors },
   } = useForm<RxForm>({
     resolver: zodResolver(rxSchema),
@@ -136,12 +229,64 @@ export default function PrescriptionPage() {
   const { fields, append, remove } = useFieldArray({ control, name: 'medicines' })
   const { fields: labFields, append: appendLab, remove: removeLab } = useFieldArray({ control, name: 'lab_tests' })
 
+  const { data: existingPrescription } = useQuery({
+    queryKey: ['prescription', visitId],
+    queryFn: () => prescriptionService.get(visitId!),
+    enabled: !!visitId,
+  })
+
+  useEffect(() => {
+    if (!existingPrescription) return
+    reset({
+      medicines: (existingPrescription.items ?? []).map(item => ({
+        name: (item as typeof item & { medicine?: string }).medicine ?? item.name,
+        medicine_master_id: item.medicine_master_id ?? '',
+        medicine_product_id: item.medicine_product_id ?? '',
+        is_free_text: existingPrescription.medicines?.[existingPrescription.items?.indexOf(item) ?? 0]?.is_free_text ?? (!item.medicine_product_id && !item.medicine_master_id),
+        free_text_reason: existingPrescription.medicines?.[existingPrescription.items?.indexOf(item) ?? 0]?.free_text_reason ?? '',
+        strength: item.strength ?? '',
+        dosage_form: item.dosage_form ?? '',
+        dose: item.dose ?? '',
+        frequency: item.frequency ?? '1-0-1-0',
+        food_instruction: (item.timing_relative_to_food ?? 'N/A') as typeof FOOD_INSTRUCTIONS[number],
+        duration: item.duration ?? '',
+        route: item.route ?? 'oral',
+        quantity: item.quantity ?? '',
+        quantity_override_reason: item.quantity_override_reason ?? '',
+        notes: item.instructions ?? '',
+      })),
+      instructions: existingPrescription.instructions ?? '',
+      lab_tests: (existingPrescription.lab_tests ?? []).map((t: Record<string, unknown>) => ({
+        test_id: (t.test_id as string) ?? '',
+        test_name: (t.test_name as string) ?? (t.test as string) ?? '',
+        test_code: (t.test_code as string) ?? '',
+        notes: (t.notes as string) ?? '',
+      })),
+    })
+  }, [existingPrescription, reset])
+
   const { mutate: savePrescription, isPending } = useMutation({
     mutationFn: (data: RxForm) => prescriptionService.create({
       visit_id: visitId!,
-      medicines: data.medicines,
+      medicines: data.medicines.map(item => ({
+        medicine: item.name,
+        medicine_master_id: item.medicine_master_id?.trim() || undefined,
+        medicine_product_id: item.medicine_product_id?.trim() || undefined,
+        is_free_text: item.is_free_text,
+        free_text_reason: item.free_text_reason?.trim() || undefined,
+        strength: item.strength?.trim() || undefined,
+        dosage_form: item.dosage_form?.trim() || undefined,
+        dose: item.dose,
+        frequency: item.frequency,
+        duration: item.duration,
+        route: item.route,
+        quantity: item.quantity?.trim() || undefined,
+        quantity_override_reason: item.quantity_override_reason?.trim() || undefined,
+        instructions: item.notes?.trim() || undefined,
+        timing_relative_to_food: item.food_instruction,
+      })),
       instructions: data.instructions,
-      lab_tests: data.lab_tests?.length ? data.lab_tests : undefined,
+      lab_tests: data.lab_tests?.length ? data.lab_tests.map(t => ({ test_id: t.test_id, notes: t.notes?.trim() || undefined })) : undefined,
     }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['visits'] })
@@ -149,7 +294,50 @@ export default function PrescriptionPage() {
     },
   })
 
+  // Path A: after medicines/Lab orders are finalized, the doctor explicitly completes
+  // the consultation. This is the only action that closes the Visit and creates routing.
+  const { mutate: completeConsultation, isPending: isCompleting, error: completeError, reset: resetCompleteError } = useMutation({
+    mutationFn: () => consultationService.update(visitId!, { status: 'completed' }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['visits'] })
+      qc.invalidateQueries({ queryKey: ['visit', visitId] })
+      setShowCompleteDialog(false)
+      setCompletionSummary(true)
+    },
+    onError: (error) => {
+      const response = (error as { response?: { status?: number; data?: { detail?: unknown } } })?.response
+      const detail = response?.data?.detail
+      // Idempotent replay of an already-completed consultation is treated as success.
+      if (response?.status === 400 && typeof detail === 'string' && /cannot be silently overwritten|already completed/i.test(detail)) {
+        qc.invalidateQueries({ queryKey: ['visits'] })
+        qc.invalidateQueries({ queryKey: ['visit', visitId] })
+        setShowCompleteDialog(false)
+        setCompletionSummary(true)
+      }
+    },
+  })
+
   return (
+    completionSummary ? (
+      <div className="p-6 max-w-4xl space-y-6">
+        <div role="status" className="bg-emerald-50 border border-emerald-200 rounded-xl p-8 space-y-3">
+          <h2 className="text-lg font-semibold text-emerald-800">Consultation completed</h2>
+          <ul className="text-sm text-emerald-800 space-y-1 list-disc pl-5">
+            <li>Consultation completed{visit ? ` for ${visit.patient_name}` : ''}.</li>
+            <li>OPD Visit closed.</li>
+            <li>Patient routing created.</li>
+            <li>Prescription finalized — document generation pending; available for reception printing when generated.</li>
+          </ul>
+          <button
+            type="button"
+            onClick={() => navigate('/doctor/consultation')}
+            className="bg-primary text-white px-4 py-2 rounded-lg text-sm font-medium hover:bg-primary/90"
+          >
+            Back to Doctor queue
+          </button>
+        </div>
+      </div>
+    ) : (
     <div className="p-6 max-w-4xl space-y-6">
       <div className="flex items-center justify-between">
         <div>
@@ -177,7 +365,7 @@ export default function PrescriptionPage() {
             <h2 className="text-sm font-semibold text-gray-700">Medicines</h2>
             <button
               type="button"
-              onClick={() => append({ name: '', dose: '', frequency: '1-0-1-0', food_instruction: 'N/A', duration: '5 days', route: 'oral' })}
+              onClick={() => append({ name: '', medicine_master_id: '', medicine_product_id: '', is_free_text: false, free_text_reason: '', strength: '', dosage_form: '', dose: '', frequency: '1-0-1-0', food_instruction: 'N/A', duration: '5 days', quantity: '', route: 'oral' })}
               className="text-xs text-primary hover:underline font-medium flex items-center gap-1"
             >
               <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -210,13 +398,23 @@ export default function PrescriptionPage() {
                 <div className="grid grid-cols-2 gap-3">
                   <div className="col-span-2">
                     <label className="block text-xs font-medium text-gray-600 mb-1">Drug Name *</label>
-                    <input
-                      {...register(`medicines.${i}.name`)}
-                      placeholder="e.g. Paracetamol 500mg"
-                      className={rx_input(!!errors.medicines?.[i]?.name)}
-                    />
+                    <Controller control={control} name={`medicines.${i}.name`} render={({ field }) => <MedicineSelector index={i} value={field.value} departmentId={visit?.department_id} setValue={(name, value) => setValue(name as never, value as never)} />} />
+                    <input type="hidden" {...register(`medicines.${i}.medicine_master_id`)} />
+                    <input type="hidden" {...register(`medicines.${i}.medicine_product_id`)} />
+                    <input type="hidden" {...register(`medicines.${i}.strength`)} />
+                    <input type="hidden" {...register(`medicines.${i}.dosage_form`)} />
                     {errors.medicines?.[i]?.name && (
                       <p className="text-xs text-red-600 mt-0.5">{errors.medicines[i]?.name?.message}</p>
+                    )}
+                    <label className="mt-2 flex items-center gap-2 text-xs text-gray-600">
+                      <input type="checkbox" {...register(`medicines.${i}.is_free_text`)} onChange={event => { setValue(`medicines.${i}.is_free_text`, event.target.checked); if (event.target.checked) { setValue(`medicines.${i}.medicine_product_id`, ''); setValue(`medicines.${i}.medicine_master_id`, '') } }} className="accent-primary" />
+                      Use free-text medicine exception
+                    </label>
+                    {watch(`medicines.${i}.is_free_text`) && (
+                      <>
+                        <input {...register(`medicines.${i}.free_text_reason`)} placeholder="Reason required for free-text medicine" className={rx_input(!!errors.medicines?.[i]?.free_text_reason)} />
+                        {errors.medicines?.[i]?.free_text_reason && <p className="text-xs text-red-600 mt-0.5">{errors.medicines[i]?.free_text_reason?.message}</p>}
+                      </>
                     )}
                   </div>
 
@@ -261,6 +459,13 @@ export default function PrescriptionPage() {
                   </div>
 
                   <div>
+                    <label className="block text-xs font-medium text-gray-600 mb-1">Quantity</label>
+                    <input {...register(`medicines.${i}.quantity`)} placeholder="e.g. 10" className={rx_input(!!errors.medicines?.[i]?.quantity)} />
+                    <input {...register(`medicines.${i}.quantity_override_reason`)} placeholder="Reason if overriding calculated quantity" className={`${rx_input(!!errors.medicines?.[i]?.quantity_override_reason)} mt-2`} />
+                    {errors.medicines?.[i]?.quantity_override_reason && <p className="text-xs text-red-600 mt-0.5">{errors.medicines[i]?.quantity_override_reason?.message}</p>}
+                  </div>
+
+                  <div>
                     <label className="block text-xs font-medium text-gray-600 mb-1">Route</label>
                     <select {...register(`medicines.${i}.route`)} className={rx_input(false)}>
                       {ROUTES.map(r => <option key={r} value={r} className="capitalize">{r}</option>)}
@@ -283,7 +488,7 @@ export default function PrescriptionPage() {
             <h2 className="text-sm font-semibold text-gray-700">Lab Tests</h2>
             <button
               type="button"
-              onClick={() => appendLab({ test_name: '', notes: '' })}
+              onClick={() => appendLab({ test_id: '', test_name: '', test_code: '', notes: '' })}
               className="text-xs text-primary hover:underline font-medium flex items-center gap-1"
             >
               <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -301,13 +506,14 @@ export default function PrescriptionPage() {
                 <div key={field.id} className="px-5 py-3">
                   <div className="flex items-center gap-3">
                     <div className="flex-1">
-                      <input
-                        {...register(`lab_tests.${i}.test_name`)}
-                        placeholder="e.g. CBC, Blood Sugar, Urine Routine…"
-                        className={rx_input(!!errors.lab_tests?.[i]?.test_name)}
+                      <LabTestSelector
+                        index={i}
+                        value={watch(`lab_tests.${i}.test_name`) ?? ''}
+                        excludeTestIds={(watch('lab_tests') ?? []).filter((_, idx) => idx !== i).map(t => t.test_id).filter(Boolean)}
+                        setValue={(name, value) => setValue(name as never, value as never)}
                       />
-                      {errors.lab_tests?.[i]?.test_name && (
-                        <p className="text-xs text-red-600 mt-0.5">{errors.lab_tests[i]?.test_name?.message}</p>
+                      {errors.lab_tests?.[i]?.test_id && (
+                        <p className="text-xs text-red-600 mt-0.5">{errors.lab_tests[i]?.test_id?.message}</p>
                       )}
                     </div>
                     <div className="flex-1">
@@ -346,13 +552,29 @@ export default function PrescriptionPage() {
             className="border border-gray-300 text-gray-700 px-5 py-2.5 rounded-lg text-sm font-medium hover:bg-gray-50">
             Back
           </button>
-          <button type="submit" disabled={isPending}
+          <button type="submit" disabled={isPending || isCompleting}
             className="bg-primary text-white px-6 py-2.5 rounded-lg text-sm font-medium hover:bg-primary/90 disabled:opacity-60">
             {isPending ? 'Saving…' : 'Save Prescription'}
           </button>
+          <button
+            type="button"
+            disabled={isPending || isCompleting}
+            onClick={() => { resetCompleteError(); setShowCompleteDialog(true) }}
+            className="bg-emerald-700 text-white px-6 py-2.5 rounded-lg text-sm font-medium hover:bg-emerald-800 disabled:opacity-60"
+          >
+            Complete Consultation
+          </button>
         </div>
       </form>
+      <CompleteConsultationDialog
+        open={showCompleteDialog}
+        isSubmitting={isCompleting}
+        errorMessage={completeError ? completionErrorMessage(completeError) : undefined}
+        onCancel={() => { if (!isCompleting) setShowCompleteDialog(false) }}
+        onConfirm={() => completeConsultation()}
+      />
     </div>
+    )
   )
 }
 

@@ -8,6 +8,7 @@ os.environ.setdefault("DATABASE_URL", "postgresql+asyncpg://user:pass@localhost:
 import pytest
 import pytest_asyncio
 from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.pool import StaticPool
@@ -20,9 +21,17 @@ from app.api.v1.consultations import create_consultation, update_consultation
 from app.db.base import Base
 from app.models.tenant.audit_log import AuditLog
 from app.models.tenant.consultation import Consultation
+from app.models.tenant.document import DocumentVersion, DocumentVersionCounter
+from app.models.tenant.document_request import PrescriptionDocumentRequest
 from app.models.tenant.doctor import Doctor
+from app.models.tenant.invoice import Invoice
+from app.models.tenant.lab_order import LabOrder
 from app.models.tenant.patient import Patient
+from app.models.tenant.patient_route import PatientRoute, PatientRouteConfiguration, PatientRouteEvent, PatientRouteStep
+from app.models.tenant.prescription import Prescription, PrescriptionItem
+from app.models.tenant.queue_token import QueueToken
 from app.models.tenant.visit import Visit, VisitStatus
+from app.models.tenant.icd10_code import ICD10Code
 from app.schemas.consultation import ConsultationCreate, ConsultationUpdate
 
 CURRENT_USER = {"sub": str(uuid.uuid4()), "tenant_schema": "test_tenant", "role": "doctor"}
@@ -33,6 +42,19 @@ _TABLES = [
     Visit.__table__,
     Consultation.__table__,
     AuditLog.__table__,
+    ICD10Code.__table__,
+    Prescription.__table__,
+    PrescriptionItem.__table__,
+    LabOrder.__table__,
+    Invoice.__table__,
+    QueueToken.__table__,
+    PatientRouteConfiguration.__table__,
+    PatientRoute.__table__,
+    PatientRouteStep.__table__,
+    PatientRouteEvent.__table__,
+    PrescriptionDocumentRequest.__table__,
+    DocumentVersion.__table__,
+    DocumentVersionCounter.__table__,
 ]
 
 
@@ -111,7 +133,7 @@ async def test_consultation_can_be_saved_as_draft_in_doctor_queue(session):
             status="draft",
         ),
         session=session,
-        current_user={"sub": str(doctor_user_id), "role": "doctor", "tenant_schema": "test_tenant"},
+        current_user={"sub": str(doctor_user_id), "role": "doctor", "tenant_id": str(uuid.uuid4()), "facility_id": str(visit.facility_id), "tenant_schema": "test_tenant"},
     )
 
     await session.refresh(visit)
@@ -120,7 +142,7 @@ async def test_consultation_can_be_saved_as_draft_in_doctor_queue(session):
 
 
 @pytest.mark.asyncio
-async def test_consultation_completion_moves_visit_to_consultation_completed(session):
+async def test_consultation_completion_closes_visit_and_creates_exit_route(session):
     doctor_user_id = uuid.uuid4()
     doctor = _make_doctor(user_id=doctor_user_id)
     patient = _make_patient()
@@ -131,26 +153,31 @@ async def test_consultation_completion_moves_visit_to_consultation_completed(ses
         doctor_id=doctor.id,
         department_id=uuid.uuid4(),
         status=VisitStatus.IN_CONSULTATION.value,
+        facility_id=uuid.uuid4(),
         created_at=datetime.now(timezone.utc),
         updated_at=datetime.now(timezone.utc),
     )
-    session.add_all([doctor, patient, visit])
+    icd = ICD10Code(id=uuid.uuid4(), code="J06.9", description="Acute URI", is_active=True)
+    session.add_all([doctor, patient, visit, icd])
     await session.commit()
 
     response = await create_consultation(
         payload=ConsultationCreate(
             visit_id=visit.id,
             chief_complaint="Dry cough",
-            diagnosis_icd10=[{"code": "J06.9", "description": "Acute URI"}],
+            diagnosis_icd10=[{"code": "J06.9", "description": "Acute URI", "master_id": icd.id}],
             status="completed",
         ),
         session=session,
-        current_user={"sub": str(doctor_user_id), "role": "doctor", "tenant_schema": "test_tenant"},
+        current_user={"sub": str(doctor_user_id), "role": "doctor", "tenant_id": str(uuid.uuid4()), "facility_id": str(visit.facility_id), "tenant_schema": "test_tenant"},
     )
 
     await session.refresh(visit)
     assert response.status == "completed"
-    assert visit.status == VisitStatus.CONSULTATION_COMPLETED.value
+    assert visit.status == VisitStatus.CLOSED.value
+    route = (await session.execute(select(PatientRoute).where(PatientRoute.visit_id == visit.id))).scalar_one()
+    steps = (await session.execute(select(PatientRouteStep).where(PatientRouteStep.route_id == route.id))).scalars().all()
+    assert [step.destination for step in steps] == ["EXIT"]
 
 
 @pytest.mark.asyncio
@@ -165,6 +192,7 @@ async def test_completed_consultations_require_explicit_amendment(session):
         doctor_id=doctor.id,
         department_id=uuid.uuid4(),
         status=VisitStatus.IN_CONSULTATION.value,
+        facility_id=uuid.uuid4(),
         created_at=datetime.now(timezone.utc),
         updated_at=datetime.now(timezone.utc),
     )
@@ -178,7 +206,7 @@ async def test_completed_consultations_require_explicit_amendment(session):
             status="completed",
         ),
         session=session,
-        current_user={"sub": str(doctor_user_id), "role": "doctor", "tenant_schema": "test_tenant"},
+        current_user={"sub": str(doctor_user_id), "role": "doctor", "tenant_id": str(uuid.uuid4()), "facility_id": str(visit.facility_id), "tenant_schema": "test_tenant"},
     )
 
     with pytest.raises(Exception):
@@ -186,7 +214,50 @@ async def test_completed_consultations_require_explicit_amendment(session):
             visit.id,
             ConsultationUpdate(notes="silent overwrite"),
             session=session,
-            current_user={"sub": str(doctor_user_id), "role": "doctor", "tenant_schema": "test_tenant"},
+            current_user={"sub": str(doctor_user_id), "role": "doctor", "tenant_id": str(uuid.uuid4()), "facility_id": str(visit.facility_id), "tenant_schema": "test_tenant"},
         )
 
     assert completed.status == "completed"
+
+
+@pytest.mark.asyncio
+async def test_free_text_diagnosis_requires_reason(session):
+    with pytest.raises(Exception, match="clinical reason"):
+        ConsultationCreate(
+            visit_id=uuid.uuid4(),
+            chief_complaint="Fever",
+            diagnosis_icd10=[{"description": "Unusual syndrome", "free_text": True}],
+            status="draft",
+        )
+
+
+@pytest.mark.asyncio
+async def test_consultation_diagnosis_schema_rejects_unknown_fields():
+    with pytest.raises(Exception):
+        ConsultationCreate(
+            visit_id=uuid.uuid4(),
+            chief_complaint="Fever",
+            diagnosis_icd10=[{"code": "J06.9", "description": "URI", "unexpected": "value"}],
+        )
+
+
+@pytest.mark.asyncio
+async def test_diagnosis_schema_enforces_controlled_and_free_text_contracts():
+    with pytest.raises(Exception, match="master_id"):
+        ConsultationCreate(
+            visit_id=uuid.uuid4(),
+            diagnosis_icd10=[{"code": "J06.9", "description": "URI"}],
+        )
+    with pytest.raises(Exception):
+        ConsultationCreate(
+            visit_id=uuid.uuid4(),
+            diagnosis_icd10=[{"code": "", "master_id": "", "description": "Free text", "free_text": True}],
+            free_text_diagnosis_reason="No suitable ICD-10 code",
+        )
+    payload = ConsultationCreate(
+        visit_id=uuid.uuid4(),
+        diagnosis_icd10=[{"description": "Unusual syndrome", "free_text": True}],
+        free_text_diagnosis_reason="No suitable ICD-10 code",
+    )
+    assert payload.diagnosis_icd10[0].code is None
+    assert payload.diagnosis_icd10[0].master_id is None

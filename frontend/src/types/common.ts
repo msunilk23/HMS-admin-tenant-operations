@@ -25,6 +25,14 @@ export type QueuePriority = 'emergency' | 'urgent' | 'pregnant' | 'disabled' | '
 export type QueueStatus = 'waiting' | 'called' | 'in_progress' | 'completed' | 'skipped' | 'checked_in' | 'cancelled'
 
 export type VisitStatus =
+  | 'REGISTERED'
+  | 'WAITING_FOR_NURSE'
+  | 'IN_PRE_VITAL'
+  | 'WAITING_FOR_DOCTOR'
+  | 'IN_CONSULTATION'
+  | 'CONSULTATION_COMPLETED'
+  | 'CLOSED'
+  | 'CANCELLED'
   | 'registered'
   | 'vitals_recorded'
   | 'vitals_done'
@@ -170,23 +178,49 @@ export interface Vitals {
   temperature?: number
   weight?: number
   height?: number
+  bmi?: number
   spo2?: number
   pulse?: number
+  respiratory_rate?: number
+  pain_score?: number
+  blood_glucose?: number
+  chief_complaint?: string
+  allergies?: string
+  known_no_allergies?: boolean
+  general_condition?: string
+  level_of_consciousness?: string
+  nurse_notes?: string
+  status?: 'draft' | 'completed'
   recorded_at: string
 }
 
 export interface MedicineItem {
   name: string
+  medicine_master_id?: string
+  medicine_product_id?: string
+  is_free_text?: boolean
+  free_text_reason?: string
+  generic_name_snapshot?: string
+  brand_name_snapshot?: string
+  strength_snapshot?: string
+  dosage_form_snapshot?: string
+  route_snapshot?: string
+  strength?: string
+  dosage_form?: string
   dose: string
   frequency: string
   duration: string
   route: string
+  timing_relative_to_food?: string
+  quantity?: string
+  quantity_override_reason?: string
   instructions?: string
 }
 
 export interface Consultation {
   id: UUID
   visit_id: UUID
+  status?: 'draft' | 'in_progress' | 'completed' | 'amended'
   chief_complaint?: string
   history?: string
   examination?: string
@@ -200,6 +234,7 @@ export interface Prescription {
   id: UUID
   visit_id: UUID
   medicines: MedicineItem[]
+  items?: Array<MedicineItem & { id: UUID }>
   lab_tests?: { test_name: string; notes?: string }[]
   instructions?: string
   diagnosis?: string
@@ -256,6 +291,7 @@ export interface Invoice {
   balance: number
   payment_method?: PaymentMethod
   status: InvoiceStatus
+  source?: string
   paid_at?: string
   razorpay_order_id?: string
   razorpay_payment_id?: string
@@ -290,7 +326,18 @@ export interface NurseDepartment {
 export interface LabOrder {
   id: UUID
   visit_id: UUID
-  tests: { test: string; notes?: string }[]
+  tests: {
+    test?: string
+    test_id?: string
+    test_code?: string
+    test_name?: string
+    category?: string
+    sample_type?: string
+    unit?: string
+    reference_range?: string
+    price?: number
+    notes?: string
+  }[]
   status: 'ordered' | 'sample_pending' | 'sample_collected' | 'processing' | 'result_ready' | 'verified' | 'completed' | 'rejected'
   ordered_at: string
   patient_name?: string
@@ -303,6 +350,7 @@ export interface LabResult {
   lab_order_id: UUID
   results: Record<string, string>
   notes?: string
+  critical_flags?: Record<string, boolean>
   report_url?: string
   reported_by_user_id?: UUID
   reported_at: string
@@ -315,11 +363,12 @@ export interface PharmacyQueueItem {
   prescription_id: UUID
   patient_id?: UUID
   visit_id?: UUID
-  status: 'pending' | 'preparing' | 'ready' | 'partial' | 'dispensed' | 'cancelled'
+  status: 'pending' | 'called' | 'dispensing' | 'dispensed' | 'partially_dispensed' | 'out_of_stock' | 'cancelled'
   notes?: string
   updated_at: string
   patient_name?: string
   medicines?: { name: string; dose: string; frequency: string; duration: string; route: string }[]
+  dispense_id?: UUID
 }
 
 export interface ClinicalAlert {

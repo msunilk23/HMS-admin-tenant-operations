@@ -2,12 +2,21 @@ import apiClient from './apiClient'
 import type { Prescription, Invoice, Doctor, Department, Appointment, AppointmentSlot, CheckInResult } from '@/types/common'
 
 export interface MedicineItemCreate {
-  name: string
+  medicine?: string
+  medicine_master_id?: string
+  medicine_product_id?: string
+  is_free_text?: boolean
+  free_text_reason?: string
+  strength?: string
+  dosage_form?: string
   dose: string
   frequency: string
   food_instruction?: string
   duration: string
   route: string
+  quantity?: string
+  quantity_override_reason?: string
+  timing_relative_to_food?: string
   notes?: string
 }
 
@@ -15,7 +24,7 @@ export interface PrescriptionCreate {
   visit_id: string
   medicines?: MedicineItemCreate[]
   instructions?: string
-  lab_tests?: { test_name: string; notes?: string }[]
+  lab_tests?: { test_id: string; notes?: string }[]
 }
 
 export interface InvoiceCreate {
@@ -39,6 +48,9 @@ export const prescriptionService = {
 export const billingService = {
   createInvoice: (data: InvoiceCreate) =>
     apiClient.post<Invoice>('/billing', data).then(r => r.data),
+
+  listByVisit: (visitId: string) =>
+    apiClient.get<Invoice[]>('/billing', { params: { visit_id: visitId } }).then(r => r.data),
 
   getByVisit: (visitId: string) =>
     apiClient.get<Invoice>(`/billing/visit/${visitId}`).then(r => r.data),
@@ -97,6 +109,22 @@ export const doctorService = {
     qualification?: string
     experience_years?: number
     send_via?: string
+    schedule_later?: boolean
+    schedules?: Array<{
+      doctor_id?: string
+      department_id?: string
+      weekday: number
+      start_time: string
+      end_time: string
+      slot_duration_minutes: number
+      capacity: number
+      effective_from?: string | null
+      effective_to?: string | null
+      room?: string | null
+      appointment_type?: string
+      is_active?: boolean
+      notes?: string | null
+    }>
   }) => apiClient.post<Doctor & { temp_password: string }>('/doctors/onboard', data).then(r => r.data),
 
   update: (id: string, data: Partial<{
@@ -108,6 +136,18 @@ export const doctorService = {
     experience_years: number
     is_active: boolean
   }>) => apiClient.patch<Doctor>(`/doctors/${id}`, data).then(r => r.data),
+
+  resetPassword: (doctorId: string, reason: string, sendVia: 'sms' | 'whatsapp' | 'none') =>
+    apiClient.post<{
+      message: string
+      doctor_id: string
+      user_id: string
+      username: string
+      phone: string | null
+      temporary_password: string
+      must_change_password: boolean
+      delivery_status: 'sent' | 'failed' | 'not_requested'
+    }>(`/doctors/${doctorId}/reset-password`, { reason, send_via: sendVia }).then(r => r.data),
 }
 
 export const userService = {

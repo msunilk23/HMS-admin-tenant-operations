@@ -8,20 +8,30 @@ from app.api.v1.feedback import router as feedback_router
 from app.api.v1.consultations import router as consultations_router
 from app.api.v1.clinical_alerts import router as clinical_alerts_router
 from app.api.v1.departments import router as departments_router
+from app.api.v1.integrations import router as integrations_router, webhook_router as integrations_webhook_router
 from app.api.v1.doctors import router as doctors_router
+from app.api.v1.doctor_schedules import router as doctor_schedules_router
 from app.api.v1.lab import router as lab_router
 from app.api.v1.nurse_departments import router as nurse_departments_router
 from app.api.v1.nurse_roster import router as nurse_roster_router
 from app.api.v1.patients import router as patients_router
 from app.api.v1.pharmacy import router as pharmacy_router
+from app.api.v1.pharmacy_retail import router as pharmacy_retail_router
+from app.api.v1.pharmacy_dashboard import router as pharmacy_dashboard_router
 from app.api.v1.prescriptions import router as prescriptions_router
+from app.api.v1.quarantine import router as quarantine_router
+from app.api.v1.p32 import recall_router, transfer_router
+from app.api.v1.p33 import router as inventory_count_router
 from app.api.v1.queue import router as queue_router
 from app.api.v1.requisitions import router as requisitions_router
+from app.api.v1.returns import router as returns_router
 from app.api.v1.super_admin import router as super_admin_router
 from app.api.v1.tenants import router as tenants_router
 from app.api.v1.users import router as users_router
 from app.api.v1.visits import router as visits_router
+from app.api.v1.routing import router as routing_router
 from app.api.v1.vitals import router as vitals_router
+from app.api.v1.master_data import router as master_data_router
 from app.core.dependencies import require_tenant_user
 
 api_router = APIRouter()
@@ -39,10 +49,15 @@ api_router.include_router(users_router, prefix="/users", tags=["users"], **_tena
 api_router.include_router(patients_router, prefix="/patients", tags=["patients"], **_tenant_guard)
 api_router.include_router(departments_router, prefix="/departments", tags=["departments"], **_tenant_guard)
 api_router.include_router(doctors_router, prefix="/doctors", tags=["doctors"], **_tenant_guard)
+api_router.include_router(doctor_schedules_router, prefix="/doctor-schedules", tags=["doctor-schedules"], **_tenant_guard)
+api_router.include_router(integrations_router, prefix="/integrations", tags=["integrations"], **_tenant_guard)
+api_router.include_router(integrations_webhook_router, prefix="/integrations", tags=["integrations"])
 api_router.include_router(appointments_router, prefix="/appointments", tags=["appointments"], **_tenant_guard)
 api_router.include_router(queue_router, prefix="/queue", tags=["queue"], **_tenant_guard)
 api_router.include_router(visits_router, prefix="/visits", tags=["visits"], **_tenant_guard)
+api_router.include_router(routing_router, tags=["patient-routing"], **_tenant_guard)
 api_router.include_router(vitals_router, prefix="/vitals", tags=["vitals"], **_tenant_guard)
+api_router.include_router(master_data_router, prefix="/master-data", tags=["master-data"], **_tenant_guard)
 api_router.include_router(consultations_router, prefix="/consultations", tags=["consultations"], **_tenant_guard)
 api_router.include_router(clinical_alerts_router, prefix="/clinical-alerts", tags=["clinical-alerts"], **_tenant_guard)
 api_router.include_router(prescriptions_router, prefix="/prescriptions", tags=["prescriptions"], **_tenant_guard)
@@ -52,5 +67,12 @@ api_router.include_router(feedback_router, prefix="/feedback", tags=["feedback"]
 api_router.include_router(nurse_departments_router, prefix="/nurse-departments", tags=["nurse-departments"], **_tenant_guard)
 api_router.include_router(nurse_roster_router, prefix="/nurse-roster", tags=["nurse-roster"], **_tenant_guard)
 api_router.include_router(pharmacy_router, prefix="/pharmacy", tags=["pharmacy"], **_tenant_guard)
+api_router.include_router(pharmacy_retail_router, prefix="/pharmacy/retail", tags=["pharmacy-retail"], **_tenant_guard)
+api_router.include_router(pharmacy_dashboard_router, prefix="/pharmacy-dashboard", tags=["pharmacy-dashboard"], **_tenant_guard)
+api_router.include_router(returns_router, prefix="/returns", tags=["returns"], **_tenant_guard)
+api_router.include_router(quarantine_router, prefix="/pharmacy/quarantines", tags=["pharmacy-quarantine"], **_tenant_guard)
+api_router.include_router(recall_router, prefix="/pharmacy/recalls", tags=["pharmacy-recall"], **_tenant_guard)
+api_router.include_router(transfer_router, prefix="/pharmacy/transfers", tags=["pharmacy-transfer"], **_tenant_guard)
+api_router.include_router(inventory_count_router, prefix="/pharmacy/inventory-counts", tags=["pharmacy-inventory-count"], **_tenant_guard)
 api_router.include_router(lab_router, prefix="/lab", tags=["lab"], **_tenant_guard)
 api_router.include_router(requisitions_router, prefix="/indents", tags=["indents"], **_tenant_guard)
