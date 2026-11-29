@@ -58,101 +58,14 @@ AsyncSessionLocal = async_sessionmaker(
 
 
 async def init_db() -> None:
-    """Called at application startup; applies lightweight schema migrations."""
-    async with engine.begin() as conn:
+    """Startup connectivity check.
+
+    Runs no DDL: the schema is managed only by Alembic (`alembic upgrade head`).
+    The column/index changes this function and app/scripts/ensure_schema.py used
+    to apply at startup now come from migrations (see 0097, A-02).
+    """
+    async with engine.connect() as conn:
         await conn.execute(text("SELECT 1"))
-        
-        # Check if users table exists first
-        table_exists = await conn.execute(text("""
-            SELECT EXISTS (
-                SELECT 1 FROM information_schema.tables 
-                WHERE table_schema = 'public' 
-                AND table_name = 'users'
-            );
-        """))
-        table_exists_result = table_exists.scalar()
-        
-        # Only apply migrations if users table exists
-        if table_exists_result:
-            # Add username column if it doesn't exist yet (idempotent migration)
-            await conn.execute(text("""
-                DO $$ BEGIN
-                    IF NOT EXISTS (
-                        SELECT 1 FROM information_schema.columns
-                        WHERE table_schema = 'public'
-                          AND table_name   = 'users'
-                          AND column_name  = 'username'
-                    ) THEN
-                        ALTER TABLE public.users ADD COLUMN username VARCHAR(50);
-                        -- Back-fill existing rows with a unique placeholder derived from email
-                        UPDATE public.users
-                           SET username = LOWER(SPLIT_PART(email, '@', 1))
-                                       || LPAD(CAST(EXTRACT(EPOCH FROM NOW())::BIGINT % 10000 AS TEXT), 4, '0')
-                         WHERE username IS NULL;
-                        ALTER TABLE public.users ALTER COLUMN username SET NOT NULL;
-                        CREATE UNIQUE INDEX IF NOT EXISTS ix_users_username ON public.users (username);
-                    END IF;
-                END $$;
-            """))
-            # Add phone column if it doesn't exist yet (idempotent migration)
-            await conn.execute(text("""
-                DO $$ BEGIN
-                    IF NOT EXISTS (
-                        SELECT 1 FROM information_schema.columns
-                        WHERE table_schema = 'public'
-                          AND table_name   = 'users'
-                          AND column_name  = 'phone'
-                    ) THEN
-                        ALTER TABLE public.users ADD COLUMN phone VARCHAR(20);
-                    END IF;
-                END $$;
-            """))
-            # Add tenant_name column if it doesn't exist yet (idempotent migration)
-            await conn.execute(text("""
-                DO $$ BEGIN
-                    IF NOT EXISTS (
-                        SELECT 1 FROM information_schema.columns
-                        WHERE table_schema = 'public'
-                          AND table_name   = 'users'
-                          AND column_name  = 'tenant_name'
-                    ) THEN
-                        ALTER TABLE public.users ADD COLUMN tenant_name VARCHAR(63);
-                        -- Back-fill from the tenants table
-                        UPDATE public.users u
-                           SET tenant_name = t.schema_name
-                          FROM public.tenants t
-                         WHERE t.id = u.tenant_id;
-                        ALTER TABLE public.users ALTER COLUMN tenant_name SET NOT NULL;
-                    END IF;
-                END $$;
-            """))
-
-            # Add password-change enforcement columns if they don't exist yet.
-            # New users must be forced to change their password on first login. Existing
-            # production users should be initialized to false to avoid locking everyone out
-            # until an explicit admin reset or password-change event occurs.
-            await conn.execute(text("""
-                DO $$ BEGIN
-                    IF NOT EXISTS (
-                        SELECT 1 FROM information_schema.columns
-                        WHERE table_schema = 'public'
-                          AND table_name   = 'users'
-                          AND column_name  = 'must_change_password'
-                    ) THEN
-                        ALTER TABLE public.users ADD COLUMN must_change_password BOOLEAN NOT NULL DEFAULT TRUE;
-                        UPDATE public.users SET must_change_password = FALSE;
-                    END IF;
-
-                    IF NOT EXISTS (
-                        SELECT 1 FROM information_schema.columns
-                        WHERE table_schema = 'public'
-                          AND table_name   = 'users'
-                          AND column_name  = 'password_changed_at'
-                    ) THEN
-                        ALTER TABLE public.users ADD COLUMN password_changed_at TIMESTAMP NULL;
-                    END IF;
-                END $$;
-            """))
 
 
 async def get_session() -> AsyncGenerator[AsyncSession, None]:
