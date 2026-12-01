@@ -25,6 +25,7 @@ def _compile_jsonb_as_json(type_, compiler, **kw):
 from app.api.v1.appointments import checkin_appointment
 from app.api.v1.queue import issue_token
 from app.db.base import Base
+from app.models.tenant.outbox_event import OutboxEvent
 from app.models.tenant.appointment import Appointment
 from app.models.tenant.audit_log import AuditLog
 from app.models.tenant.doctor import Doctor
@@ -39,6 +40,7 @@ from app.schemas.queue import QueueTokenCreate
 CURRENT_USER = {"sub": str(uuid.uuid4()), "tenant_schema": "test_tenant", "role": "receptionist"}
 
 _TABLES = [
+    OutboxEvent.__table__,  # A-03: emit_event() writes here in the same transaction
     Patient.__table__,
     Doctor.__table__,
     Appointment.__table__,

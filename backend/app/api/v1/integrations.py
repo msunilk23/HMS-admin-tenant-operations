@@ -19,6 +19,7 @@ from app.integrations.providers import public_provider_catalogue
 from app.models.public.tenant_integration import TenantProviderAuditEvent, TenantProviderConnection, TenantProviderCredentialVersion, TenantProviderWebhookRoute
 from app.models.public.user import Tenant
 from app.models.tenant.invoice import Invoice, Payment, invoice_status_for_payment
+from app.services.outbox import emit_invoice_paid
 from app.services.tenant_integration_service import (
     create_connection,
     clear_communication_route,
@@ -308,6 +309,8 @@ async def razorpay_webhook(integration_endpoint_id: str, request: Request):
                     payment_method=invoice.payment_method, transaction_reference=payment_id,
                     gateway="razorpay", paid_at=invoice.paid_at,
                 ))
+            if invoice.status == "paid":
+                emit_invoice_paid(tenant_session, invoice)
             from app.api.v1.billing import _authorize_linked_pharmacy_dispense
             await _authorize_linked_pharmacy_dispense(invoice, tenant_session)
             tenant_session.add(TenantProviderAuditEvent(tenant_id=route.tenant_id, provider="razorpay", capability=connection.capability, environment=connection.environment, event_type="webhook_payment_processed", result="SUCCESS", event_metadata={"order_id": str(order_id), "payment_id": str(payment_id), "event": str(event_data.get("event"))}))

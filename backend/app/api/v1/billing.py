@@ -30,6 +30,7 @@ from app.models.tenant.pharmacy_dispense import PharmacyDispense
 from app.models.tenant.visit import Visit
 from app.schemas.document import DocumentVersionRead
 from app.schemas.invoice import InvoiceCreate, InvoicePayment, InvoiceRead, PaymentRead, RefundCreate
+from app.services.outbox import emit_invoice_paid
 from app.services.document_service import (
     DocumentFinalizationError,
     DocumentIntegrityError,
@@ -175,6 +176,7 @@ async def _record_payment(
         invoice.paid_at = payment.paid_at
         invoice.billing_completed_at = payment.paid_at
         invoice.receipt_number = invoice.receipt_number or f"RCT-{datetime.now(timezone.utc):%Y%m%d}-{str(invoice.id)[:8].upper()}"
+        emit_invoice_paid(session, invoice)
         if invoice.source == "pharmacy_dispense":
             record_audit(session, current_user=current_user, action="PHARMACY_PAYMENT_COMPLETED", resource_type="invoice", resource_id=invoice.id, visit_id=invoice.visit_id, new_value={"invoice_id": str(invoice.id), "dispense_id": str(invoice.pharmacy_dispense_id), "paid_amount": str(invoice.paid_amount), "payment_method": payload.payment_method})
     record_audit(
@@ -616,6 +618,7 @@ async def sync_razorpay_payment(
     invoice.payment_method = payment.get("method", "razorpay")
     invoice.status = "paid"
     invoice.paid_at = datetime.now(timezone.utc)
+    emit_invoice_paid(session, invoice)
 
     await _authorize_linked_pharmacy_dispense(invoice, session, current_user=current_user)
 
@@ -712,6 +715,7 @@ async def admit_patient_manually(
     invoice.payment_method = "cash"
     invoice.status = "paid"
     invoice.paid_at = datetime.now(timezone.utc)
+    emit_invoice_paid(session, invoice)
 
     await _authorize_linked_pharmacy_dispense(
         invoice,
