@@ -190,6 +190,25 @@ databases. Remove the DDL from `init_db()` and delete `ensure_schema.py` from th
 18. Lab reports still upload to Cloudinary (`api/v1/lab.py`, now off the event loop). → Move to in-house storage
     + signed links like prescriptions when lab is next touched (decision 1 Dec: keep documents in-house).
 
+### [ ] A-05a Document exposure, log hygiene and schema guard — week 1 — follow-up to A-05 (risks 4, 5, 9)
+**Goal:** Close the patient-document exposure found in A-05 and stop model/migration drift from recurring.
+**Scope:**
+- `/uploads` static mount serves only an allow-list of public subdirectories (`tenant-logos`); everything else —
+  in particular `documents/` (prescription and invoice PDFs) — returns 404, including path tricks.
+  Documents stay where they are (no file moves); they are reachable only via staff endpoints or signed links.
+- Staff-credential SMS/WhatsApp helpers (`core/sms.py`) log masked phone numbers only.
+- Schema guard test: migrate a fresh tenant schema to head and compare with the tenant models. Missing tables
+  and missing columns always fail. Column type and nullability differences fail unless listed in a recorded
+  baseline of the differences known on 1 Dec (fixing those is a follow-up). Index/constraint naming is out of scope.
+**Out of scope:** fixing the baseline type/nullability differences (needs data checks), index/FK naming
+differences, moving document files, lab reports on Cloudinary.
+**Acceptance criteria:**
+- A file under `uploads/documents/` cannot be fetched via `/uploads/...` (including `..`, encoded and double-slash
+  paths); tenant logos still load.
+- No phone number appears in log output of the credential helpers (success, failure, not-configured paths).
+- The guard test fails when a model column is missing from the migrated schema and when a new type/nullability
+  difference appears; it passes on the current head.
+
 ### [ ] A-06 Facilities master — week 1 — depends A-02
 **Scope:** Tenant table `facilities` (id, code, name, address, timezone, is_active). Migrate existing
 `facility_id` values to a default facility row and add FKs where the column exists. Add `facility_id` to

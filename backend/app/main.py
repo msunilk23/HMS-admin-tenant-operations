@@ -3,11 +3,10 @@ import logging
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
 
 from app.core.config import settings
 from app.core.secret_store import initialize_secret_store
-from app.core.uploads import get_uploads_dir
+from app.core.uploads import PublicUploads, get_uploads_dir
 from app.db.engine import init_db
 from app.middleware.tenant import TenantMiddleware
 from app.middleware.audit import AuditLogMiddleware
@@ -71,7 +70,8 @@ from app.websocket.router import ws_router  # noqa: E402
 app.include_router(ws_router)
 
 # Serve uploaded lab reports (and any future uploads)
-app.mount("/uploads", StaticFiles(directory=str(get_uploads_dir())), name="uploads")
+# Only public subdirectories (tenant logos) are served; patient documents never are (A-05a).
+app.mount("/uploads", PublicUploads(directory=str(get_uploads_dir())), name="uploads")
 
 
 @app.get("/health", tags=["health"])
