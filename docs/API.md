@@ -6,6 +6,8 @@
 - OpenAPI JSON: `/api/openapi.json`
 - Swagger UI: `/api/docs`
 - Health: `/health`
+- Static uploads: `/uploads/tenant-logos/...` only. Nothing else under the uploads directory is served (A-05a);
+  patient documents are available only through staff endpoints or signed links (`/api/public/v1/documents/{token}`).
 
 Authenticated tenant APIs use `Authorization: Bearer <access-token>`. Tenant identity comes from the signed JWT and is never accepted from a client tenant header or body field.
 

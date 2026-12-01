@@ -35,7 +35,7 @@ def _twilio_send_whatsapp(*, to: str, body: str, media_url: str | None = None) -
     token = settings.TWILIO_AUTH_TOKEN
 
     if not (sid and token):
-        logger.warning("Twilio not configured — skipping WhatsApp to %s.", to)
+        logger.warning("Twilio not configured — skipping WhatsApp to %s.", _mask_phone(to))
         return
 
     whatsapp_from = settings.TWILIO_WHATSAPP_FROM
@@ -53,6 +53,12 @@ def _twilio_send_whatsapp(*, to: str, body: str, media_url: str | None = None) -
 
 
 # ── Phone number normalisation ─────────────────────────────────────────────────
+
+def _mask_phone(phone: str | None) -> str:
+    """Last four digits only, for logs (A-05a): never log a full phone number."""
+    digits = "".join(ch for ch in (phone or "") if ch.isdigit())
+    return f"******{digits[-4:]}" if digits else "<none>"
+
 
 def _normalise_phone(phone: str) -> str:
     """Return E.164 form for an Indian 10-digit number; leave others intact."""
@@ -91,9 +97,11 @@ def send_doctor_credentials(
             _twilio_send_whatsapp(to=normalised, body=body)
         else:
             _twilio_send_sms(to=normalised, body=body)
-        logger.info("Credentials sent via %s to %s", send_via, normalised)
-    except Exception:
-        logger.exception("Failed to send credentials to %s", normalised)
+        logger.info("Credentials sent via %s to %s", send_via, _mask_phone(normalised))
+    except Exception as exc:
+        # Provider errors can echo the number, so log the error type only.
+        logger.error("Failed to send credentials via %s to %s: %s", send_via, _mask_phone(normalised),
+                     type(exc).__name__)
 
 
 def send_staff_credentials(
@@ -134,6 +142,8 @@ def send_staff_credentials(
             _twilio_send_whatsapp(to=normalised, body=body)
         else:
             _twilio_send_sms(to=normalised, body=body)
-        logger.info("Credentials sent via %s to %s", send_via, normalised)
-    except Exception:
-        logger.exception("Failed to send credentials to %s", normalised)
+        logger.info("Credentials sent via %s to %s", send_via, _mask_phone(normalised))
+    except Exception as exc:
+        # Provider errors can echo the number, so log the error type only.
+        logger.error("Failed to send credentials via %s to %s: %s", send_via, _mask_phone(normalised),
+                     type(exc).__name__)
