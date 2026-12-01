@@ -101,7 +101,7 @@ databases. Remove the DDL from `init_db()` and delete `ensure_schema.py` from th
 - A handler that raises is retried, then marked dead with the error recorded.
 - The API process (uvicorn) starts no background loops.
 
-### [ ] A-05 Notification service on MSG91 — week 2 — depends A-04
+### [x] A-05 Notification service on MSG91 — week 2 — depends A-04
 **Goal:** All patient messages go through MSG91 with delivery tracking and SMS fallback.
 **Context:** `core/sms.py` sends via synchronous Twilio inside async handlers (gap 1). MSG91 adapter
 (`integrations/msg91.py`) supports one SMS template and no WhatsApp (gap 4).
@@ -124,6 +124,71 @@ databases. Remove the DDL from `init_db()` and delete `ensure_schema.py` from th
 - WhatsApp failure triggers SMS fallback once; no duplicate SMS on retry.
 - Delivery webhook updates status; unknown/invalid signature is rejected.
 - No synchronous HTTP call remains in any `async def` route (grep test or lint rule).
+
+**Risks and follow-ups after A-05 (merged in #22) — for planning.** Each item: risk → fix → suggested home.
+
+*Before patient messages go live (setup, no code):*
+1. **MSG91 formats untested against a real account.** The WhatsApp bulk request
+   (`integrations/msg91.py::send_whatsapp_template`) and the report fields read by
+   `services/notification_webhooks.py` follow MSG91's documentation only.
+   → Fix: in MSG91 TEST mode send each template once (WhatsApp + SMS), capture real delivery-report and
+   button-reply webhook bodies, and adjust `_ID_KEYS` / `_STATUS_KEYS` / `_STATUS_MAP` and the request
+   shape; add the captured bodies (with phone numbers removed) as test fixtures. → Small task before G3 pilot.
+2. **Nothing is sent until each tenant is configured.** → Per tenant: register templates
+   (`POST /api/v1/notification-templates` for `appt_confirmed`, `patient_welcome`, `prescription_ready`, both
+   channels), set the MSG91 connection's `whatsapp_integrated_number` and `webhook_secret`, select MSG91 for the
+   `WHATSAPP` and `SMS` routes, set `PUBLIC_BASE_URL` in `.env`, and configure the MSG91 webhook URL with the
+   `X-HMS-Webhook-Secret` header. → Add to the go-live runbook (A-24/A-25); consider a seed for default templates.
+3. **Worker must run in production** (A-04): install and enable `infra/systemd/hms-worker.service`, otherwise no
+   message is sent and patient routes do not expire. → Go-live runbook.
+
+*Security / data:*
+4. **`/uploads` is publicly served** (`app.main` mounts it) and in-house prescription/invoice PDFs live under
+   `uploads/documents/`; anyone with a file name can download a patient document.
+   → Fix: move `LocalFileDocumentStorage` root outside the mounted directory (or exclude `documents/` from the
+   mount) and serve documents only via staff endpoints or the signed link. → New small P1 security task, soon.
+5. **Staff-credential SMS logs phone numbers** (`core/sms.py`, "Credentials sent ... to <phone>").
+   → Fix: log user id / masked number only; longer term move staff credentials to MSG91 templates too.
+   → Small task, or with A-08.
+6. **`notifications.variables` stores patient first name and UHID** (tenant schema, not the outbox).
+   → Accepted for now; if needed, render variables at send time from IDs instead, or purge variables after
+   delivery (retention job in the worker). → Decide during DPDP/retention review.
+7. **Public rate limiter fails open** if Redis is down (`core/rate_limit.py`).
+   → Fine for document links; A-08 must decide fail-closed for OTP send/verify. → A-08.
+8. **MSG91 webhook has no rate limit** (secret-protected, like the Razorpay webhook). → Optional: per-endpoint
+   limit using `hit_rate_limit`. → With A-08.
+
+*Correctness / schema:*
+9. **Model vs migration drift.** A-05 found `prescriptions.consultation_id/doctor_id/status` declared in the model
+   but never migrated (fixed in 0099). Other tables may have the same problem; SQLite tests hide it because they
+   build tables from the models. → Fix: a test that migrates a fresh tenant schema to head and compares every
+   tenant model's columns with the database (fail on any difference); fix what it finds in one migration.
+   → New task, high value, before G2.
+10. **0099 downgrade** drops the three `prescriptions` columns even on databases that had them before 0099.
+    → Only matters if someone downgrades; note in the runbook (do not downgrade past 0099 on production).
+11. **Patient prescription PDF has less content** than the old Cloudinary PDF (no diagnosis, notes, lab tests,
+    follow-up): it renders the OPD snapshot only. → Decide with doctors; if needed, add those fields to the
+    snapshot captured at consultation completion (`consultation_completion._document_snapshot`) and to
+    `prescription_pdf_service`. → OPD/pharmacy task (weeks 5–6).
+12. **Notification stuck `queued`** if its outbox event goes `dead` for a reason other than an SMS rejection
+    (e.g. repeated PDF generation failure). → Fix: worker job that marks notifications `failed` when their event
+    is `dead`, plus an admin list of failed notifications. → With A-06/A-07 or reports.
+
+*Functional gaps (expected, already planned elsewhere):*
+13. Reschedule / cancel / reminder / doctor-delayed messages are not emitted yet (template keys exist).
+    → Appointment tasks (A-09+); reminders need a scheduled job.
+14. `notification.reply_received` is emitted but nothing acts on it. → Planned reply-handling task (reschedule /
+    cancel from the button).
+15. No frontend for the template registry (API only). → Small frontend task with tenant admin screens.
+16. **A-08 overlap:** A-05 created `/api/public/v1` (router in `app/api/public/v1/`) and the Redis limiter
+    `core/rate_limit.py`. A-08 should extend these rather than add a second public router; the document route has
+    no tenant slug because the tenant comes from the signed token.
+
+*Carried over from earlier tasks:*
+17. Pharmacy billing still stores money as `float` (e.g. `invoice.paid_amount = float(total)`) → Decimal, with the
+    billing tasks (weeks 3–6).
+18. Lab reports still upload to Cloudinary (`api/v1/lab.py`, now off the event loop). → Move to in-house storage
+    + signed links like prescriptions when lab is next touched (decision 1 Dec: keep documents in-house).
 
 ### [ ] A-06 Facilities master — week 1 — depends A-02
 **Scope:** Tenant table `facilities` (id, code, name, address, timezone, is_active). Migrate existing
