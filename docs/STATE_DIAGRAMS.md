@@ -65,8 +65,16 @@ stateDiagram-v2
     pending --> processing: worker claims (FOR UPDATE SKIP LOCKED)
     processing --> done: handler succeeded
     processing --> pending: handler failed, attempts < N (available_at pushed back)
+    processing --> processing: lease expired, another worker reclaims (attempts + 1)
     processing --> dead: handler failed, attempts = N (last_error kept)
 ```
+
+Worker rules (A-04, `app/worker/`): a claim sets `attempts + 1` and a lease (`available_at = now() +
+OUTBOX_LEASE_SECONDS`), so a crashed worker's events are picked up again after the lease. Results are
+recorded only if the row is still `processing` with the same `attempts`, so a worker that lost its lease
+cannot overwrite the new owner's result. Retry delay is `OUTBOX_BACKOFF_BASE_SECONDS · 2^(attempts−1)`,
+capped at `OUTBOX_BACKOFF_MAX_SECONDS`; `dead` after `OUTBOX_MAX_ATTEMPTS`. Events with no registered
+handler go straight to `done`.
 
 Events emitted today (payload = IDs and non-sensitive fields only; names, phone numbers, e-mail,
 Aadhaar and UHID are rejected by `emit_event()`):

@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
 # HMS development services manager (standalone server, no Docker).
 #
-# Checks PostgreSQL and Redis, and runs the HMS backend and frontend dev servers
+# Checks PostgreSQL and Redis, and runs the HMS backend, worker and frontend dev servers
 # inside a tmux session called "hms". Safe to run repeatedly: it only starts what
 # is not already running. It never touches the insurance app (port 8000, nginx).
 #
 # Usage:
 #   scripts/hms-dev.sh up        # start whatever is down (default)
 #   scripts/hms-dev.sh status    # show what is running
-#   scripts/hms-dev.sh down      # stop backend and frontend (DB and Redis keep running)
+#   scripts/hms-dev.sh down      # stop backend, worker and frontend (DB and Redis keep running)
 #   scripts/hms-dev.sh restart   # down + up
-#   scripts/hms-dev.sh logs [backend|frontend]   # follow a log file
+#   scripts/hms-dev.sh logs [backend|worker|frontend]   # follow a log file
 #   scripts/hms-dev.sh attach    # open the tmux session (Ctrl-b d to leave it running)
 #   scripts/hms-dev.sh test [pytest args]        # run backend tests against hms_test
 #
@@ -175,6 +175,30 @@ start_frontend() {
   fi
 }
 
+# The worker has no port; find it by command line and working directory so other
+# apps' processes on this server are never matched.
+worker_running() {
+  local pid
+  for pid in $(pgrep -f -- "-m app.worker" 2>/dev/null); do
+    [ "$(readlink "/proc/$pid/cwd" 2>/dev/null)" = "$BACKEND_DIR" ] && return 0
+  done
+  return 1
+}
+
+start_worker() {
+  if worker_running; then ok "Worker running"; return 0; fi
+  mkdir -p "$LOG_DIR"
+  ensure_session
+  window_exists worker && tmux kill-window -t "$SESSION:worker"
+  tmux new-window -d -t "$SESSION" -n worker -c "$BACKEND_DIR" \
+    "source '$VENV/bin/activate' && python -m app.worker 2>&1 | tee -a '$LOG_DIR/worker.log'; echo; echo 'Worker stopped — press Enter to close'; read"
+  if wait_for 15 worker_running; then
+    ok "Worker started (outbox consumer + periodic jobs)"
+  else
+    bad "Worker did not start — see: $0 logs worker"; return 1
+  fi
+}
+
 stop_window() {
   if window_exists "$1"; then
     tmux send-keys -t "$SESSION:$1" C-c 2>/dev/null; sleep 2
@@ -191,6 +215,7 @@ cmd_status() {
   redis_ready && ok "Redis running"                || bad "Redis down"
   backend_healthy  && ok "Backend healthy (:$BACKEND_PORT)"   || bad "Backend not answering on :$BACKEND_PORT"
   frontend_healthy && ok "Frontend up (:$FRONTEND_PORT)"      || bad "Frontend not answering on :$FRONTEND_PORT"
+  worker_running   && ok "Worker running"                      || bad "Worker not running"
   if tmux has-session -t "$SESSION" 2>/dev/null; then
     info "tmux session '$SESSION' windows: $(tmux list-windows -t "$SESSION" -F '#W' | tr '\n' ' ')"
   fi
@@ -205,6 +230,7 @@ cmd_up() {
   check_databases || rc=1
   if [ "$rc" -ne 0 ]; then bad "Fix the problems above, then run: $0 up"; exit 1; fi
   start_backend   || rc=1
+  start_worker    || rc=1
   start_frontend  || rc=1
   echo
   if [ "$rc" -eq 0 ]; then
@@ -217,7 +243,7 @@ cmd_up() {
   fi
 }
 
-cmd_down() { stop_window frontend; stop_window backend; }
+cmd_down() { stop_window frontend; stop_window worker; stop_window backend; }
 
 cmd_logs() {
   local which="${1:-backend}"

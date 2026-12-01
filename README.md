@@ -46,6 +46,16 @@ uvicorn app.main:app --host 127.0.0.1 --port 8100 --reload
 
 API docs: http://127.0.0.1:8100/api/docs
 
+Run the background worker as a separate process (outbox events and periodic jobs such as
+patient-route expiry; the API starts no background loops):
+
+```bash
+python -m app.worker            # add --once to run a single cycle and exit
+```
+
+On the server it runs as the systemd unit `infra/systemd/hms-worker.service`.
+`scripts/hms-dev.sh up` starts it in the `worker` tmux window.
+
 ### 4. Run the frontend
 
 ```bash
