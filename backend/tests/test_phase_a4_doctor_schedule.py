@@ -22,6 +22,7 @@ def _compile_jsonb_as_json(type_, compiler, **kw):
 from app.api.v1.appointments import get_slots, book_appointment
 from app.db.base import Base
 from app.models.tenant.outbox_event import OutboxEvent
+from app.models.tenant.notification import Notification
 from app.models.tenant.appointment import Appointment
 from app.models.tenant.doctor import Doctor
 from app.models.tenant.doctor_schedule import DoctorSchedule
@@ -32,6 +33,7 @@ from app.schemas.appointment import AppointmentCreate
 
 _TABLES = [
     OutboxEvent.__table__,  # A-03: emit_event() writes here in the same transaction
+    Notification.__table__,  # A-05: booking queues the confirmation
     Patient.__table__,
     Doctor.__table__,
     DoctorSchedule.__table__,

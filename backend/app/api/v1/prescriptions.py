@@ -3,7 +3,6 @@ Prescriptions API — build and retrieve prescriptions for a visit.
 """
 import uuid
 import re
-from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -14,11 +13,8 @@ from sqlalchemy.orm import selectinload
 
 from app.api.dependencies import get_facility_id
 from app.core.dependencies import require_role
-from app.core.prescription_pdf_service import build_prescription_pdf, canonical_prescription_snapshot
 from app.db.engine import get_session
-from app.models.tenant.doctor import Doctor
-from app.models.tenant.document import DOCUMENT_TYPE_PRESCRIPTION, DocumentVersion
-from app.models.tenant.document_request import PrescriptionDocumentRequest
+from app.models.tenant.document import DOCUMENT_TYPE_PRESCRIPTION
 from app.models.tenant.lab_order import LabOrder
 from app.models.tenant.patient import Patient
 from app.models.tenant.prescription import Prescription, PrescriptionItem
@@ -31,21 +27,22 @@ from app.models.tenant.route import Route
 from app.schemas.document import DocumentVersionRead
 from app.schemas.prescription import PrescriptionCreate, PrescriptionRead, PrescriptionUpdate
 from app.services.document_service import (
-    DocumentFinalizationError,
     DocumentIntegrityError,
-    finalize_document,
     get_version as get_document_version,
     list_versions as list_document_versions,
     read_document_bytes,
 )
-from app.services.document_storage import LocalFileDocumentStorage
+from app.services.prescription_document import (
+    PrescriptionDocumentError,
+    ensure_prescription_document,
+    prescription_document_storage as _prescription_document_storage,
+)
 from app.services.clinical_visit_access import authorized_clinical_visit
 from app.services.audit_service import record_audit
 from app.websocket.manager import ws_manager
 
 router = APIRouter()
 
-_prescription_document_storage = LocalFileDocumentStorage()
 
 _FREQUENCY_UNITS = {
     "OD": Decimal("1"),
@@ -391,24 +388,6 @@ async def get_prescription(
     return data
 
 
-def _prescription_to_snapshot(rx: Prescription, patient: Patient | None, doctor: Doctor | None) -> dict:
-    return canonical_prescription_snapshot(
-        {
-            "id": rx.id,
-            "visit_id": rx.visit_id,
-            "uhid": rx.uhid,
-            "status": rx.status,
-            "instructions": rx.instructions,
-            "medicines": rx.medicines,
-            "created_at": rx.created_at,
-            "patient_id": patient.id if patient else None,
-            "patient_name": f"{patient.first_name} {patient.last_name}" if patient else None,
-            "doctor_id": rx.doctor_id,
-            "doctor_name": doctor.full_name if doctor else None,
-        }
-    )
-
-
 @router.post("/{visit_id}/documents/finalize", response_model=DocumentVersionRead, status_code=status.HTTP_201_CREATED)
 async def finalize_prescription_document(
     visit_id: uuid.UUID,
@@ -423,27 +402,6 @@ async def finalize_prescription_document(
     if rx.status != "finalized":
         raise HTTPException(status_code=400, detail="Prescription document can be finalized only once the prescription is finalized")
 
-    request = (await session.execute(
-        select(PrescriptionDocumentRequest)
-        .where(PrescriptionDocumentRequest.prescription_id == rx.id)
-        .with_for_update()
-    )).scalar_one_or_none()
-    if request and request.document_version_id:
-        existing_document = await session.get(DocumentVersion, request.document_version_id)
-        if existing_document:
-            return existing_document
-
-    visit = await session.get(Visit, rx.visit_id)
-    patient = await session.get(Patient, visit.patient_id) if visit else None
-    doctor = await session.get(Doctor, rx.doctor_id) if rx.doctor_id else None
-    snapshot = request.snapshot_json if request else _prescription_to_snapshot(rx, patient, doctor)
-    if not request:
-        request = PrescriptionDocumentRequest(
-            id=uuid.uuid4(), prescription_id=rx.id, visit_id=rx.visit_id,
-            snapshot_json=snapshot, status="PENDING_GENERATION",
-        )
-        session.add(request)
-
     generated_by_user_id = None
     sub = current_user.get("sub")
     if sub:
@@ -453,21 +411,16 @@ async def finalize_prescription_document(
             generated_by_user_id = None
 
     try:
-        document = await finalize_document(
-            session,
-            document_type=DOCUMENT_TYPE_PRESCRIPTION,
-            parent_id=rx.id,
-            snapshot=snapshot,
-            render_pdf=build_prescription_pdf,
-            storage=_prescription_document_storage,
-            generated_by_user_id=generated_by_user_id,
+        document, created = await ensure_prescription_document(
+            session, rx, generated_by_user_id=generated_by_user_id
         )
-    except (DocumentFinalizationError, DocumentIntegrityError, OSError) as exc:
-        request.status = "GENERATION_FAILED"
-        request.failure_reason = str(exc)[:1000]
-        await session.commit()
+    except PrescriptionDocumentError as exc:
+        await session.commit()  # keep GENERATION_FAILED on the request
         raise HTTPException(status_code=503, detail="Prescription document generation failed; retry is available") from exc
+    if not created:
+        return document
 
+    visit = await session.get(Visit, rx.visit_id)
     record_audit(
         session,
         current_user=current_user,
@@ -483,9 +436,6 @@ async def finalize_prescription_document(
             "storage_key": document.storage_key,
         },
     )
-    request.status = "GENERATED"
-    request.document_version_id = document.id
-    request.generated_at = datetime.now(timezone.utc)
     await session.commit()
     await session.refresh(document)
     return document

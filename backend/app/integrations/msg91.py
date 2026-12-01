@@ -1,7 +1,7 @@
-"""MSG91 SMS and OTP adapter."""
+"""MSG91 SMS, OTP and WhatsApp template adapter."""
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 import logging
 import re
 from typing import Any
@@ -52,6 +52,7 @@ class MSG91Provider:
         sms_template_id: str,
         timeout_seconds: float = 10.0,
         client: httpx.AsyncClient | None = None,
+        whatsapp_integrated_number: str | None = None,
     ) -> None:
         if not auth_key.strip():
             raise ValueError("MSG91 auth key is required")
@@ -64,6 +65,7 @@ class MSG91Provider:
         self._sms_template_id = sms_template_id
         self._timeout_seconds = timeout_seconds
         self._client = client
+        self._whatsapp_number = (whatsapp_integrated_number or "").strip() or None
 
     async def send_otp(
         self,
@@ -130,7 +132,9 @@ class MSG91Provider:
         *,
         to: str,
         variables: Mapping[str, str] | None = None,
+        template_id: str | None = None,
     ) -> dict[str, Any]:
+        """Send an SMS through an approved MSG91 flow (``template_id``, else the connection default)."""
         recipient: dict[str, str] = {"mobiles": _normalise_phone(to)}
         if variables:
             for name, value in variables.items():
@@ -141,12 +145,71 @@ class MSG91Provider:
             "POST",
             "/flow",
             json_body={
-                "template_id": self._sms_template_id,
+                "template_id": template_id or self._sms_template_id,
                 "recipients": [recipient],
             },
         )
         self._raise_provider_error(result)
         return self._safe_result(result)
+
+    async def send_whatsapp_template(
+        self,
+        *,
+        to: str,
+        template_name: str,
+        language: str,
+        body_values: Sequence[str],
+        button_payloads: Sequence[str] = (),
+        document_url: str | None = None,
+        document_filename: str | None = None,
+    ) -> dict[str, Any]:
+        """Send an approved WhatsApp template (MSG91 bulk outbound API).
+
+        ``body_values`` fill the body placeholders in order; ``button_payloads``
+        are the quick-reply payloads returned to the webhook when tapped;
+        ``document_url`` fills a document header. Returns ``{"request_id": ...}``.
+        """
+        if not self._whatsapp_number:
+            raise ValueError("MSG91 WhatsApp integrated number is not configured")
+        values = [*body_values, *button_payloads, *([document_url] if document_url else [])]
+        if not template_name or not all(isinstance(v, str) for v in values):
+            raise ValueError("MSG91 WhatsApp template values must be strings")
+        components: dict[str, dict[str, str]] = {}
+        if document_url:
+            components["header_1"] = {"type": "document", "value": document_url,
+                                      "filename": document_filename or "document.pdf"}
+        for index, value in enumerate(body_values, start=1):
+            components[f"body_{index}"] = {"type": "text", "value": value}
+        for index, payload in enumerate(button_payloads, start=1):
+            components[f"button_{index}"] = {"subtype": "quick_reply", "type": "payload", "value": payload}
+        result = await self._request(
+            "POST",
+            "/whatsapp/whatsapp-outbound-message/bulk/",
+            json_body={
+                "integrated_number": self._whatsapp_number,
+                "content_type": "template",
+                "payload": {
+                    "messaging_product": "whatsapp",
+                    "type": "template",
+                    "template": {
+                        "name": template_name,
+                        "language": {"code": language, "policy": "deterministic"},
+                        "namespace": None,
+                        "to_and_components": [
+                            {"to": [_normalise_phone(to).lstrip("+")], "components": components}
+                        ],
+                    },
+                },
+            },
+        )
+        status = str(result.get("status", result.get("type", ""))).lower()
+        if status != "success" or result.get("hasError"):
+            raise MSG91ProviderError("MSG91 rejected the WhatsApp request")
+        request_id = result.get("request_id")
+        if not isinstance(request_id, (str, int)):
+            data = result.get("data")
+            request_id = data.get("request_id") if isinstance(data, dict) else None
+        return {"request_id": str(request_id)} if request_id is not None else {}
 
     async def send_message(self, *, to: str, body: str, **kwargs: Any) -> dict[str, Any]:
         variables = kwargs.get("variables")

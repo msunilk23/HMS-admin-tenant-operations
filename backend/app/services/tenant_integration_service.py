@@ -403,16 +403,28 @@ async def get_msg91_sms_provider(
     http_client: httpx.AsyncClient | None = None,
 ) -> MSG91Provider:
     """Resolve the authenticated tenant's active SMS route and build its MSG91 adapter."""
+    return await get_msg91_provider(session=session, tenant_id=tenant_id, channel="SMS", http_client=http_client)
+
+
+async def get_msg91_provider(
+    *,
+    session: AsyncSession,
+    tenant_id: uuid.UUID,
+    channel: str,
+    http_client: httpx.AsyncClient | None = None,
+) -> MSG91Provider:
+    """Resolve the tenant's active route for ``channel`` (SMS or WHATSAPP) and build its MSG91 adapter."""
+    channel = channel.upper()
     route = await session.scalar(
         select(TenantCommunicationRoute).where(
             TenantCommunicationRoute.tenant_id == tenant_id,
-            TenantCommunicationRoute.channel == "SMS",
+            TenantCommunicationRoute.channel == channel,
         )
     )
     if route is None:
-        raise ValueError("SMS provider is not configured for this tenant")
+        raise ValueError(f"{channel} provider is not configured for this tenant")
     if route.provider != "msg91":
-        raise ValueError("The tenant SMS route is not configured for MSG91")
+        raise ValueError(f"The tenant {channel} route is not configured for MSG91")
 
     connection = await session.scalar(
         select(TenantProviderConnection).where(
@@ -446,6 +458,9 @@ async def get_msg91_sms_provider(
     sms_template_id = str(public_configuration.get("sms_template_id", "")).strip()
     if not auth_key or not otp_template_id or not sms_template_id:
         raise ValueError("The tenant MSG91 credentials or SMS templates are not configured")
+    whatsapp_number = str(public_configuration.get("whatsapp_integrated_number", "")).strip() or None
+    if channel == "WHATSAPP" and not whatsapp_number:
+        raise ValueError("The tenant MSG91 WhatsApp integrated number is not configured")
 
     return get_provider_adapter(
         "msg91",
@@ -453,7 +468,25 @@ async def get_msg91_sms_provider(
         otp_template_id=otp_template_id,
         sms_template_id=sms_template_id,
         client=http_client,
+        whatsapp_integrated_number=whatsapp_number,
     )
+
+
+async def get_msg91_webhook_secret(*, session: AsyncSession, connection: TenantProviderConnection) -> str | None:
+    """Return the MSG91 connection's webhook shared secret, or None when not configured."""
+    try:
+        payload = await get_persisted_secret(
+            session=session, tenant_id=connection.tenant_id, provider="msg91", capability="communication",
+            environment=connection.environment, credential_version=connection.credential_version,
+        )
+    except KeyError:
+        return None
+    try:
+        values = json.loads(payload)
+    except json.JSONDecodeError:
+        return None
+    secret = str(values.get("webhook_secret", "")).strip() if isinstance(values, dict) else ""
+    return secret or None
 
 
 async def get_razorpay_credentials(*, session: AsyncSession, tenant_id: uuid.UUID, environment: str = "LIVE") -> tuple[str, dict[str, str], TenantProviderConnection]:

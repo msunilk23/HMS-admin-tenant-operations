@@ -13,9 +13,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.dependencies import get_current_user, require_role
-from app.core.sms import send_patient_welcome
 from app.db.engine import get_session, tenant_schema_var
-from app.models.public.user import Tenant
+from app.services.notifications import TemplateKey, hospital_context, send_notification
 from app.services.audit_service import record_audit
 from app.models.tenant.consultation import Consultation
 from app.models.tenant.department import Department
@@ -160,21 +159,15 @@ async def register_patient(
         },
         current_user=current_user,
     )
-    await session.commit()
-
-    # Send WhatsApp/SMS welcome message — best-effort, never blocks registration
     if patient.phone:
-        schema = tenant_schema_var.get()
-        tenant = (await session.execute(
-            select(Tenant).where(Tenant.schema_name == schema)
-        )).scalar_one_or_none()
-        hospital_name = tenant.hospital_name if tenant else schema
-        send_patient_welcome(
-            to_phone=patient.phone,
-            patient_name=f"{patient.first_name} {patient.last_name}",
-            uhid=patient.uhid,
-            hospital_name=hospital_name,
-        )
+        # Queued in the same transaction as the audit record; the worker sends it.
+        hospital_name, _ = await hospital_context(session, tenant_schema_var.get())
+        send_notification(session, patient, TemplateKey.PATIENT_WELCOME, {
+            "patient_name": patient.first_name,
+            "hospital_name": hospital_name,
+            "uhid": patient.uhid,
+        })
+    await session.commit()
 
     return patient
 

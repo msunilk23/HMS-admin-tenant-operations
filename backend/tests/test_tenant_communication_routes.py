@@ -103,9 +103,11 @@ async def test_tenant_can_select_independent_enabled_provider_per_channel():
 
 
 @pytest.mark.asyncio
-async def test_msg91_cannot_be_selected_for_whatsapp_before_whatsapp_support():
-    session = Session()
-    with pytest.raises(ValueError, match="does not support the WHATSAPP"):
+async def test_msg91_whatsapp_route_requires_an_enabled_connection():
+    # A-05: MSG91 now supports WhatsApp, so the channel is accepted and the usual
+    # enabled-connection check applies (previously rejected as unsupported).
+    session = Session(scalar_values=[None])
+    with pytest.raises(ValueError, match="enabled communication provider connection"):
         await set_communication_route(
             session=session,
             tenant_id=uuid.uuid4(),
@@ -113,7 +115,6 @@ async def test_msg91_cannot_be_selected_for_whatsapp_before_whatsapp_support():
             provider="msg91",
             environment="TEST",
         )
-    assert session.statements == []
     assert session.commits == 0
 
 

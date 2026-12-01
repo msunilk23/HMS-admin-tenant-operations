@@ -1,0 +1,101 @@
+"""Patient notifications — request side (A-05).
+
+``send_notification`` records a patient message in the caller's transaction:
+a ``notifications`` row (status ``queued``) plus an outbox event
+``notification.requested`` that carries the notification ID only. It never
+calls MSG91: the worker sends it (``app.services.notification_delivery``),
+WhatsApp first and SMS as fallback. If the caller's transaction rolls back,
+nothing is sent.
+
+Messages are always rendered from an approved template in the tenant's
+registry (``notification_templates``); there are no free-text patient bodies.
+"""
+from __future__ import annotations
+
+import uuid
+from typing import Any, Mapping, Optional, Sequence
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models.tenant.notification import Notification, NotificationChannel, NotificationStatus
+from app.services.outbox import EventType, emit_event
+
+
+class TemplateKey:
+    APPT_CONFIRMED = "appt_confirmed"
+    APPT_REMINDER = "appt_reminder"
+    APPT_RESCHEDULED = "appt_rescheduled"
+    APPT_CANCELLED = "appt_cancelled"
+    DOCTOR_DELAYED = "doctor_delayed"
+    DOCTOR_UNAVAILABLE = "doctor_unavailable"
+    PATIENT_WELCOME = "patient_welcome"
+    PRESCRIPTION_READY = "prescription_ready"
+    OTP = "otp"
+
+
+# Filled in by the worker at send time, never stored.
+DOCUMENT_LINK_VARIABLE = "document_link"
+
+DEFAULT_CHANNELS: tuple[str, ...] = (NotificationChannel.WHATSAPP.value, NotificationChannel.SMS.value)
+_CHANNELS = {c.value for c in NotificationChannel}
+
+
+def send_notification(
+    session: AsyncSession,
+    patient: Any,
+    template_key: str,
+    variables: Mapping[str, Any],
+    channels: Sequence[str] = DEFAULT_CHANNELS,
+    *,
+    appointment_id: Optional[uuid.UUID] = None,
+    attachment: Optional[Mapping[str, Any]] = None,
+    language: str = "en",
+) -> Notification:
+    """Queue ``template_key`` for ``patient`` (an ORM Patient or anything with ``id``).
+
+    Adds the rows to ``session``; never flushes or commits.
+    """
+    channels = [str(c).lower() for c in channels]
+    if not channels or any(c not in _CHANNELS for c in channels) or len(set(channels)) != len(channels):
+        raise ValueError(f"notification channels must be distinct values from {sorted(_CHANNELS)}")
+    patient_id = getattr(patient, "id", patient)
+    if patient_id is None:
+        raise ValueError("send_notification: patient id must be assigned")
+
+    notification = Notification(
+        id=uuid.uuid4(),
+        patient_id=patient_id,
+        appointment_id=appointment_id,
+        template_key=template_key,
+        language=language,
+        channels=channels,
+        status=NotificationStatus.QUEUED.value,
+        variables={str(k): "" if v is None else str(v) for k, v in variables.items()},
+        attachment=dict(attachment) if attachment else None,
+    )
+    session.add(notification)
+    emit_event(session, EventType.NOTIFICATION_REQUESTED, ("notification", notification.id), {
+        "notification_id": notification.id,
+        "template_key": template_key,
+        "appointment_id": appointment_id,
+        "channels": channels,
+    })
+    return notification
+
+
+async def hospital_context(session: AsyncSession, tenant_schema: Optional[str]):
+    """``(hospital_name, tzinfo)`` for rendering patient message variables."""
+    from sqlalchemy import select
+
+    from app.models.public.user import Tenant
+    from app.services.doctor_availability_service import tenant_timezone
+
+    hospital_name = tenant_schema or ""
+    if tenant_schema:
+        try:
+            name = await session.scalar(select(Tenant.hospital_name).where(Tenant.schema_name == tenant_schema))
+            hospital_name = name or hospital_name
+        except Exception:  # lightweight SQLite test schemas have no public.tenants
+            pass
+    _, tz = await tenant_timezone(session, tenant_schema)
+    return hospital_name, tz

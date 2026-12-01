@@ -1,6 +1,7 @@
 """
 Pharmacy Queue API — dispense prescribed medicines to patients.
 """
+import asyncio
 import json
 import logging
 import uuid
@@ -8,27 +9,22 @@ from decimal import Decimal, ROUND_HALF_UP
 from datetime import datetime, timezone
 from typing import List, Optional
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
-from sqlalchemy import and_, func, or_, select, text as sql_text
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.api.dependencies import get_facility_id
 from app.core.config import settings
 from app.core.dependencies import ensure_feature_enabled, require_permission, require_role, require_feature
-from app.core.pdf_service import generate_and_upload_prescription_pdf
 from app.core.razorpay_service import create_razorpay_order
-from app.core.sms import send_prescription_whatsapp
 from app.db.engine import get_session
-from app.models.tenant.consultation import Consultation
-from app.models.tenant.department import Department
 from app.models.tenant.dosage_form import DosageForm
 from app.models.tenant.doctor import Doctor
 from app.models.tenant.generic_medicine import GenericMedicine
 from app.models.tenant.goods_receipt import GoodsReceipt, GoodsReceiptItem
 from app.models.tenant.hospital_formulary import HospitalFormulary
 from app.models.tenant.invoice import Invoice
-from app.models.tenant.lab_order import LabOrder
 from app.models.tenant.patient import Patient
 from app.models.tenant.pharmacy_dispense import PharmacyDispense, PharmacyDispenseItem
 from app.models.tenant.pharmacy_queue import PharmacyQueue
@@ -47,6 +43,7 @@ from app.models.tenant.inventory_batch import InventoryBatch
 from app.models.tenant.pharmacy_location import PharmacyLocation
 from app.models.tenant.stock_transaction import StockTransaction
 from app.services.inventory_service import get_fefo_batches_for_medicine, get_location_medicine_balance, reconcile_inventory_batch
+from app.services.notifications import TemplateKey, hospital_context, send_notification
 from app.services.outbox import emit_invoice_paid
 from app.services.inventory_service import create_inventory_from_grn_item, record_stock_adjustment
 from app.services.visit_workflow import VisitTransitionSource, VisitWorkflowService
@@ -1389,59 +1386,27 @@ async def fulfill_dispense_internally(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
-# ── Background task ───────────────────────────────────────────────────────────
+# ── Patient notification ──────────────────────────────────────────────────────
 
-def _send_prescription_pdf_task(
-    *,
-    hospital_name: str,
-    patient_name: str,
-    uhid: str,
-    gender: str,
-    age: Optional[int],
-    dob: Optional[str],
-    phone: str,
-    visit_date: str,
-    department_name: Optional[str],
-    doctor_name: Optional[str],
-    doctor_specialization: Optional[str],
-    chief_complaint: Optional[str],
-    diagnosis: Optional[list],
-    notes: Optional[str],
-    medicines: Optional[list],
-    lab_tests: Optional[list],
-    follow_up_date: Optional[str],
-) -> None:
-    """Synchronous background task: generate PDF, upload, send WhatsApp."""
-    try:
-        pdf_url = generate_and_upload_prescription_pdf(
-            hospital_name=hospital_name,
-            patient_name=patient_name,
-            uhid=uhid,
-            gender=gender,
-            age=age,
-            dob=dob,
-            phone=phone,
-            visit_date=visit_date,
-            department_name=department_name,
-            doctor_name=doctor_name,
-            doctor_specialization=doctor_specialization,
-            chief_complaint=chief_complaint,
-            diagnosis=diagnosis,
-            notes=notes,
-            medicines=medicines,
-            lab_tests=lab_tests,
-            follow_up_date=follow_up_date,
-        )
-        send_prescription_whatsapp(
-            to_phone=phone,
-            patient_name=patient_name,
-            uhid=uhid,
-            hospital_name=hospital_name,
-            doctor_name=doctor_name,
-            pdf_url=pdf_url,
-        )
-    except Exception:
-        logger.exception("Failed to send prescription PDF WhatsApp for UHID=%s", uhid)
+async def _queue_prescription_ready(session: AsyncSession, rx: Optional[Prescription], current_user: dict) -> None:
+    """Queue the 'prescription ready' message in the caller's transaction (A-05).
+
+    The worker builds the in-house PDF from the OPD prescription snapshot and
+    sends the patient a signed, expiring link via MSG91 (WhatsApp, SMS fallback).
+    """
+    if rx is None or rx.status != "finalized":
+        return
+    visit = await session.get(Visit, rx.visit_id)
+    patient = await session.get(Patient, visit.patient_id) if visit else None
+    if not patient or not patient.phone:
+        return
+    doctor = await session.get(Doctor, visit.doctor_id) if visit.doctor_id else None
+    hospital_name, _ = await hospital_context(session, current_user.get("tenant_schema"))
+    send_notification(session, patient, TemplateKey.PRESCRIPTION_READY, {
+        "patient_name": patient.first_name,
+        "hospital_name": hospital_name,
+        "doctor_name": doctor.full_name if doctor else "",
+    }, attachment={"type": "prescription", "prescription_id": str(rx.id)})
 
 
 # ── Bill endpoint ─────────────────────────────────────────────────────────────
@@ -1450,7 +1415,6 @@ def _send_prescription_pdf_task(
 async def bill_pharmacy_dispense(
     pq_id: uuid.UUID,
     payload: PharmacyBillCreate,
-    background_tasks: BackgroundTasks,
     session: AsyncSession = Depends(get_session),
     current_user: dict = Depends(require_permission("PHARMACY_BILLING_CREATE")),
 ):
@@ -1498,26 +1462,6 @@ async def bill_pharmacy_dispense(
     if not visit:
         raise HTTPException(status_code=404, detail="Visit not found")
     patient = await session.get(Patient, visit.patient_id) if visit else None
-
-    # Fetch supplementary data for PDF/WhatsApp (best-effort)
-    consultation = (await session.execute(
-        select(Consultation).where(Consultation.visit_id == rx.visit_id)
-    )).scalar_one_or_none()
-
-    doctor: Optional[Doctor] = None
-    if visit.doctor_id:
-        doctor = await session.get(Doctor, visit.doctor_id)
-
-    department: Optional[Department] = None
-    if visit.department_id:
-        department = await session.get(Department, visit.department_id)
-
-    # Fetch tenant info for hospital name
-    from sqlalchemy import text as sql_text
-    hospital_name_row = await session.execute(
-        sql_text("SELECT hospital_name FROM public.tenants WHERE schema_name = current_schema() LIMIT 1")
-    )
-    hospital_name = (hospital_name_row.scalar() or "Hospital")
 
     dispense_items = list((await session.execute(
         select(PharmacyDispenseItem).where(PharmacyDispenseItem.dispense_id == dispense.id)
@@ -1637,6 +1581,7 @@ async def bill_pharmacy_dispense(
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
 
+        await _queue_prescription_ready(session, rx, current_user)
         await session.commit()
         await session.refresh(invoice)
         await ws_manager.broadcast(tenant, "pharmacy:update", {
@@ -1645,42 +1590,6 @@ async def bill_pharmacy_dispense(
             "status": "dispensed",
         })
 
-        # Schedule WhatsApp prescription PDF (non-blocking)
-        if patient and patient.phone:
-            dob_str = patient.dob.isoformat() if patient.dob else None
-            follow_up_str = consultation.follow_up_date.isoformat() if consultation and consultation.follow_up_date else None
-            visit_date_str = visit.created_at.strftime("%d %b %Y") if hasattr(visit, "created_at") and visit.created_at else datetime.now(timezone.utc).strftime("%d %b %Y")
-            # Fetch lab orders for this visit (best-effort)
-            lab_order = (await session.execute(
-                select(LabOrder).where(LabOrder.visit_id == rx.visit_id)
-            )).scalar_one_or_none()
-            # LabOrder.tests keys are {test, notes}; PDF helper expects {test_name, notes}
-            lab_tests_for_pdf = None
-            if lab_order and lab_order.tests:
-                lab_tests_for_pdf = [
-                    {"test_name": t.get("test", t.get("test_name", "")), "notes": t.get("notes")}
-                    for t in lab_order.tests
-                ]
-            background_tasks.add_task(
-                _send_prescription_pdf_task,
-                hospital_name=hospital_name,
-                patient_name=f"{patient.first_name} {patient.last_name}",
-                uhid=patient.uhid,
-                gender=patient.gender,
-                age=patient.age,
-                dob=dob_str,
-                phone=patient.phone,
-                visit_date=visit_date_str,
-                department_name=department.name if department else None,
-                doctor_name=doctor.full_name if doctor else None,
-                doctor_specialization=doctor.specialization if doctor else None,
-                chief_complaint=consultation.chief_complaint if consultation else None,
-                diagnosis=consultation.diagnosis_icd10 if consultation else None,
-                notes=consultation.notes if consultation else None,
-                medicines=rx.medicines,
-                lab_tests=lab_tests_for_pdf,
-                follow_up_date=follow_up_str,
-            )
     else:
         # online — create Razorpay order and broadcast payment request to POS kiosk
         await ensure_feature_enabled("razorpay", current_user, session)
@@ -1691,7 +1600,8 @@ async def bill_pharmacy_dispense(
         await session.refresh(invoice)
         logger.info("Pharmacy bill: Committed invoice to DB, now creating Razorpay order")
         
-        rz_order = create_razorpay_order(
+        rz_order = await asyncio.to_thread(
+            create_razorpay_order,
             amount_rupees=float(total),
             receipt=str(invoice.id)[:40],
             notes={"tenant_schema": tenant, "source": "pharmacy", "invoice_id": str(invoice.id)},
@@ -1811,7 +1721,7 @@ async def verify_pharmacy_payment(
         await session.commit()
         return {"success": False, "status": "pending", "reason": "No Razorpay order created"}
 
-    payment = fetch_order_payments(invoice.razorpay_order_id)
+    payment = await asyncio.to_thread(fetch_order_payments, invoice.razorpay_order_id)
     if not payment:
         record_audit(session, current_user=current_user, action="PHARMACY_PAYMENT_VERIFICATION_FAILED", resource_type="invoice", resource_id=invoice.id, new_value={"invoice_id": str(invoice.id), "reason": "No captured payment found"})
         await session.commit()
@@ -1841,73 +1751,11 @@ async def verify_pharmacy_payment(
 
     # Pharmacy queue is treated as a domain-specific workflow, not a visit-state mutation.
     rx = await session.get(Prescription, pq.prescription_id)
+    await _queue_prescription_ready(session, rx, current_user)
 
     await session.commit()
     await session.refresh(invoice)
     await session.refresh(pq)
-
-    # Send prescription PDF in background (same as cash flow)
-    if rx:
-        visit = await session.get(Visit, rx.visit_id)
-        patient = await session.get(Patient, visit.patient_id) if visit else None
-
-        if patient and patient.phone:
-            consultation = (await session.execute(
-                select(Consultation).where(Consultation.visit_id == rx.visit_id)
-            )).scalar_one_or_none()
-            doctor = await session.get(Doctor, visit.doctor_id) if visit.doctor_id else None
-            department = await session.get(Department, visit.department_id) if visit.department_id else None
-
-            hospital_name_row = await session.execute(
-                sql_text("SELECT hospital_name FROM public.tenants WHERE schema_name = current_schema() LIMIT 1")
-            )
-            hospital_name = (hospital_name_row.scalar() or "Hospital")
-
-            dob_str = patient.dob.isoformat() if patient.dob else None
-            follow_up_str = consultation.follow_up_date.isoformat() if consultation and consultation.follow_up_date else None
-            visit_date_str = visit.created_at.strftime("%d %b %Y") if hasattr(visit, "created_at") and visit.created_at else datetime.now(timezone.utc).strftime("%d %b %Y")
-
-            lab_order = (await session.execute(
-                select(LabOrder).where(LabOrder.visit_id == rx.visit_id)
-            )).scalar_one_or_none()
-            lab_tests_for_pdf = None
-            if lab_order and lab_order.tests:
-                lab_tests_for_pdf = [
-                    {"test_name": t.get("test", t.get("test_name", "")), "notes": t.get("notes")}
-                    for t in lab_order.tests
-                ]
-
-            # Note: BackgroundTasks not available in this context, so run inline
-            try:
-                pdf_url = generate_and_upload_prescription_pdf(
-                    hospital_name=hospital_name,
-                    patient_name=f"{patient.first_name} {patient.last_name}",
-                    uhid=patient.uhid,
-                    gender=patient.gender,
-                    age=patient.age,
-                    dob=dob_str,
-                    phone=patient.phone,
-                    visit_date=visit_date_str,
-                    department_name=department.name if department else None,
-                    doctor_name=doctor.full_name if doctor else None,
-                    doctor_specialization=doctor.specialization if doctor else None,
-                    chief_complaint=consultation.chief_complaint if consultation else None,
-                    diagnosis=consultation.diagnosis_icd10 if consultation else None,
-                    notes=consultation.notes if consultation else None,
-                    medicines=rx.medicines,
-                    lab_tests=lab_tests_for_pdf,
-                    follow_up_date=follow_up_str,
-                )
-                send_prescription_whatsapp(
-                    to_phone=patient.phone,
-                    patient_name=f"{patient.first_name} {patient.last_name}",
-                    uhid=patient.uhid,
-                    hospital_name=hospital_name,
-                    doctor_name=doctor.full_name if doctor else None,
-                    pdf_url=pdf_url,
-                )
-            except Exception:
-                logger.exception("Failed to send prescription PDF WhatsApp for UHID=%s after payment verify", patient.uhid)
 
     tenant = current_user.get("tenant_schema", "public")
     await ws_manager.broadcast(tenant, "pharmacy:update", {

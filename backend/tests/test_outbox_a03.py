@@ -371,8 +371,7 @@ def _assert_no_personal_data(payload: dict) -> None:
         assert value not in blob
 
 
-@patch("app.api.v1.appointments.send_appointment_confirmation")
-def test_booking_writes_exactly_one_booked_event(_sms, tenant_schema):
+def test_booking_writes_exactly_one_booked_event(tenant_schema):
     from app.api.v1.appointments import book_appointment
     from app.schemas.appointment import AppointmentCreate
 
@@ -396,8 +395,7 @@ def test_booking_writes_exactly_one_booked_event(_sms, tenant_schema):
     _assert_no_personal_data(payload)
 
 
-@patch("app.api.v1.appointments.send_appointment_confirmation")
-def test_rolled_back_booking_writes_no_event(_sms, tenant_schema):
+def test_rolled_back_booking_writes_no_event(tenant_schema):
     from app.api.v1.appointments import book_appointment
     from app.schemas.appointment import AppointmentCreate
 
@@ -411,11 +409,11 @@ def test_rolled_back_booking_writes_no_event(_sms, tenant_schema):
         ))
     assert len(_run(_events(tenant_schema))) == before
     assert not _run(_fetch(tenant_schema, "SELECT id FROM appointments WHERE patient_id = :p", p=patient.id))
-    _sms.assert_not_called()
+    # A-05: the confirmation is queued in the same transaction, so it is rolled back too
+    assert not _run(_fetch(tenant_schema, "SELECT id FROM notifications WHERE patient_id = :p", p=patient.id))
 
 
-@patch("app.api.v1.appointments.send_appointment_confirmation")
-def test_rejected_booking_writes_no_event(_sms, tenant_schema):
+def test_rejected_booking_writes_no_event(tenant_schema):
     from app.api.v1.appointments import book_appointment
     from app.schemas.appointment import AppointmentCreate
 
@@ -429,8 +427,7 @@ def test_rejected_booking_writes_no_event(_sms, tenant_schema):
     assert len(_run(_events(tenant_schema))) == before
 
 
-@patch("app.api.v1.appointments.send_appointment_confirmation")
-def test_reschedule_cancel_and_checkin_events(_sms, tenant_schema):
+def test_reschedule_cancel_and_checkin_events(tenant_schema):
     from app.api.v1.appointments import (
         book_appointment, cancel_appointment, checkin_appointment, reschedule_appointment,
     )

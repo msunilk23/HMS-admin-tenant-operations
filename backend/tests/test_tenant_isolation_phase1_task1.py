@@ -90,7 +90,6 @@ async def app_client(monkeypatch_module):
 
     monkeypatch = monkeypatch_module
     # Avoid real SMS/WhatsApp calls during registration.
-    monkeypatch.setattr("app.api.v1.patients.send_patient_welcome", lambda **kwargs: None)
 
     engine = create_async_engine(PG_URL, pool_pre_ping=True)
 
