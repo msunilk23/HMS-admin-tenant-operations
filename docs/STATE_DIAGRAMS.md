@@ -17,6 +17,29 @@ stateDiagram-v2
     IN_CONSULTATION --> CANCELLED
 ```
 
+## Appointment status (A-07)
+
+Every change is recorded in `appointment_status_history` (from, to, actor, reason, at).
+`held` is reserved for the hold → confirm flow (A-11); nothing creates it yet.
+
+```mermaid
+stateDiagram-v2
+    [*] --> held: hold (A-11)
+    [*] --> scheduled: book
+    held --> scheduled: confirm (A-11)
+    held --> cancelled: hold expired / released (A-11)
+    scheduled --> confirmed
+    confirmed --> scheduled: reschedule
+    scheduled --> checked_in: check-in
+    confirmed --> checked_in: check-in
+    scheduled --> cancelled: cancel
+    confirmed --> cancelled: cancel
+    checked_in --> cancelled: cancel
+    scheduled --> no_show
+    confirmed --> no_show
+    checked_in --> completed
+```
+
 ## Independent workflows
 
 ```mermaid

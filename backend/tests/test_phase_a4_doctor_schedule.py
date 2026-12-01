@@ -23,7 +23,7 @@ from app.api.v1.appointments import get_slots, book_appointment
 from app.db.base import Base
 from app.models.tenant.outbox_event import OutboxEvent
 from app.models.tenant.notification import Notification
-from app.models.tenant.appointment import Appointment
+from app.models.tenant.appointment import Appointment, AppointmentStatusHistory
 from app.models.tenant.facility import Facility
 from app.models.tenant.doctor import Doctor
 from app.models.tenant.doctor_schedule import DoctorSchedule
@@ -43,6 +43,7 @@ _TABLES = [
     DoctorSchedule.__table__,
     DoctorScheduleException.__table__,
     Appointment.__table__,
+    AppointmentStatusHistory.__table__,  # A-07: status changes are recorded
 ]
 
 _IST = ZoneInfo("Asia/Kolkata")

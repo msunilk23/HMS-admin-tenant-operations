@@ -12,25 +12,25 @@ from datetime import date, datetime, time, timedelta, timezone
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import and_, func, or_, select, text
+from sqlalchemy import and_, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import get_facility_id
 from app.core.dependencies import require_role, require_feature
 from app.db.engine import get_session
-from app.models.tenant.appointment import Appointment
+from app.models.tenant.appointment import Appointment, AppointmentStatusHistory
 from app.models.tenant.doctor import Doctor
 from app.models.tenant.doctor_schedule import DoctorSchedule
-from app.models.tenant.doctor_schedule_exception import DoctorScheduleException
 from app.models.tenant.invoice import Invoice
 from app.models.tenant.patient import Patient
 from app.models.tenant.queue_token import QueueToken
 from app.models.tenant.visit import Visit, VisitStatus
 from app.schemas.appointment import (
+    AppointmentCancel,
     AppointmentCreate,
     AppointmentRead,
     AppointmentReschedule,
-    AppointmentStatusUpdate,
+    AppointmentStatusHistoryRead,
     CheckInBody,
     CheckInResult,
     SlotInfo,
@@ -38,7 +38,8 @@ from app.schemas.appointment import (
 from app.core.razorpay_service import create_razorpay_order
 from app.services.token_allocation import TokenAllocationConflict, allocate_and_create_token
 from app.services.visit_workflow import VisitTransitionSource, VisitWorkflowService
-from app.services.doctor_availability_service import available_slots, validate_slot
+from app.services.appointment_status import actor_id, set_status
+from app.services.doctor_availability_service import available_slots, tenant_timezone, validate_slot
 from app.services.notifications import TemplateKey, hospital_context, send_notification
 from app.services.outbox import EventType, appointment_payload, emit_event
 from app.websocket.manager import ws_manager
@@ -46,9 +47,6 @@ from app.websocket.manager import ws_manager
 router = APIRouter(dependencies=[Depends(require_feature("appointments"))])
 
 _VALID_CHECK_IN_STATUSES = {"scheduled", "confirmed"}
-_IST = timezone(timedelta(hours=5, minutes=30))
-_DAY_START_HOUR = 0
-_DAY_END_HOUR = 23
 _BOOKING_SLOT_LOCKS: dict[str, asyncio.Lock] = {}
 _BOOKING_SLOT_LOCKS_GUARD = threading.Lock()
 
@@ -73,84 +71,30 @@ def _normalize_utc(dt: datetime) -> datetime:
     return dt.astimezone(timezone.utc)
 
 
-async def _resolve_active_schedule_rows(session: AsyncSession, doctor_id: uuid.UUID, target_date: date) -> List[DoctorSchedule]:
-    weekday = target_date.weekday()
-    stmt = select(DoctorSchedule).where(
-        and_(
-            DoctorSchedule.doctor_id == doctor_id,
-            DoctorSchedule.is_active == True,
-            DoctorSchedule.weekday == weekday,
-            or_(
-                DoctorSchedule.effective_from.is_(None),
-                DoctorSchedule.effective_from <= target_date,
-            ),
-            or_(
-                DoctorSchedule.effective_to.is_(None),
-                DoctorSchedule.effective_to >= target_date,
-            ),
-        )
-    ).order_by(DoctorSchedule.start_time)
-    return (await session.execute(stmt)).scalars().all()
-
-
-def _slot_generator(start_time: time, end_time: time, slot_minutes: int, target_date: date) -> List[datetime]:
-    start_dt = datetime.combine(target_date, start_time, tzinfo=_IST)
-    end_dt = datetime.combine(target_date, end_time, tzinfo=_IST)
-    slots: List[datetime] = []
-    while start_dt < end_dt:
-        slots.append(start_dt.astimezone(timezone.utc))
-        start_dt += timedelta(minutes=slot_minutes)
-    return slots
-
-
-async def _doctor_slot_times(session: AsyncSession, doctor_id: uuid.UUID, target_date: date) -> List[datetime]:
-    schedules = await _resolve_active_schedule_rows(session, doctor_id, target_date)
-    if not schedules:
-        return []
-
-    all_slots: List[datetime] = []
-    for schedule in schedules:
-        for slot in _slot_generator(schedule.start_time, schedule.end_time, schedule.slot_duration_minutes, target_date):
-            all_slots.append(slot)
-
-    if not all_slots:
-        return []
-
-    blocked_stmt = select(DoctorScheduleException).where(
-        and_(
-            DoctorScheduleException.doctor_id == doctor_id,
-            DoctorScheduleException.is_active == True,
-            DoctorScheduleException.start_datetime < datetime.combine(target_date, time(23, 59, 59), tzinfo=_IST).astimezone(timezone.utc),
-            DoctorScheduleException.end_datetime > datetime.combine(target_date, time(0, 0, 0), tzinfo=_IST).astimezone(timezone.utc),
-        )
-    )
-    blocked_ranges = (await session.execute(blocked_stmt)).scalars().all()
-    if blocked_ranges:
-        filtered: List[datetime] = []
-        for slot in all_slots:
-            slot_start = slot
-            slot_end = slot + timedelta(minutes=min(s.slot_duration_minutes for s in schedules))
-            if any(
-                ex.start_datetime < slot_end and ex.end_datetime > slot_start
-                for ex in blocked_ranges
-            ):
-                continue
-            filtered.append(slot)
-        all_slots = filtered
-
-    return sorted(set(all_slots))
+async def _enrich_many(appts: List[Appointment], session: AsyncSession) -> List[AppointmentRead]:
+    """Read models with patient/doctor names; two batched queries however many appointments (A-07)."""
+    patient_ids = {a.patient_id for a in appts}
+    doctor_ids = {a.doctor_id for a in appts}
+    patients = {p.id: p for p in (await session.execute(
+        select(Patient).where(Patient.id.in_(patient_ids)))).scalars()} if patient_ids else {}
+    doctors = {d.id: d for d in (await session.execute(
+        select(Doctor).where(Doctor.id.in_(doctor_ids)))).scalars()} if doctor_ids else {}
+    result: List[AppointmentRead] = []
+    for appt in appts:
+        read = AppointmentRead.model_validate(appt)
+        patient = patients.get(appt.patient_id)
+        if patient:
+            read.patient_name = f"{patient.first_name} {patient.last_name}"
+            read.patient_uhid = patient.uhid
+        doctor = doctors.get(appt.doctor_id)
+        if doctor:
+            read.doctor_name = doctor.full_name
+        result.append(read)
+    return result
 
 
 async def _enrich(appt: Appointment, session: AsyncSession) -> AppointmentRead:
-    read = AppointmentRead.model_validate(appt)
-    patient = await session.get(Patient, appt.patient_id)
-    if patient:
-        read.patient_name = f"{patient.first_name} {patient.last_name}"
-        read.patient_uhid = patient.uhid
-    doctor = await session.get(Doctor, appt.doctor_id)
-    if doctor:
-        read.doctor_name = doctor.full_name
-    return read
+    return (await _enrich_many([appt], session))[0]
 
 
 # ── List ──────────────────────────────────────────────────────────────────────
@@ -168,11 +112,11 @@ async def list_appointments(
 ):
     stmt = select(Appointment).order_by(Appointment.slot_time)
     if appt_date:
-        day_start = datetime.combine(appt_date, time(_DAY_START_HOUR, 0), tzinfo=_IST).astimezone(timezone.utc)
-        day_end = datetime.combine(appt_date, time(_DAY_END_HOUR, 0), tzinfo=_IST).astimezone(timezone.utc)
+        _tz_name, local_tz = await tenant_timezone(session, _.get("tenant_schema"))
+        day_start = datetime.combine(appt_date, time.min, tzinfo=local_tz)
         stmt = stmt.where(and_(
-            Appointment.slot_time >= day_start,
-            Appointment.slot_time <= day_end,
+            Appointment.slot_time >= day_start.astimezone(timezone.utc),
+            Appointment.slot_time < (day_start + timedelta(days=1)).astimezone(timezone.utc),
         ))
     if doctor_id:
         stmt = stmt.where(Appointment.doctor_id == doctor_id)
@@ -181,7 +125,7 @@ async def list_appointments(
     if appt_status:
         stmt = stmt.where(Appointment.status == appt_status)
     rows = (await session.execute(stmt)).scalars().all()
-    return [await _enrich(a, session) for a in rows]
+    return await _enrich_many(list(rows), session)
 
 
 # ── Slot availability ─────────────────────────────────────────────────────────
@@ -253,12 +197,8 @@ async def book_appointment(
         if booked_count >= matching_slot.capacity:
             raise HTTPException(status_code=409, detail="Slot capacity reached for this doctor")
 
-        booked_by_user_id = None
-        if current_user.get("sub") is not None:
-            try:
-                booked_by_user_id = uuid.UUID(str(current_user["sub"]))
-            except (TypeError, ValueError):
-                booked_by_user_id = None
+        booked_by_user_id = actor_id(current_user)
+        legacy_type, channel, appt_type = payload.resolved_types()
 
         appt = Appointment(
             id=uuid.uuid4(),
@@ -267,13 +207,17 @@ async def book_appointment(
             doctor_id=payload.doctor_id,
             department_id=doctor.department_id if doctor else None,
             slot_time=payload.slot_time,
-            type=payload.type,
+            original_slot_time=normalized_slot_time,
+            type=legacy_type,
+            channel=channel,
+            appt_type=appt_type,
+            slot_kind="slot",
             notes=payload.notes,
-            status="scheduled",
             booked_by_user_id=booked_by_user_id,
             facility_id=matching_schedule.facility_id,   # A-06: the facility of the booked session
         )
         session.add(appt)
+        set_status(session, appt, "scheduled", booked_by_user_id, initial=True)
         emit_event(session, EventType.APPOINTMENT_BOOKED, ("appointment", appt.id), {
             **appointment_payload(appt),
             "booked_by_user_id": booked_by_user_id,
@@ -313,6 +257,25 @@ async def get_appointment(
     if not appt:
         raise HTTPException(status_code=404, detail="Appointment not found")
     return await _enrich(appt, session)
+
+
+@router.get("/{appt_id}/history", response_model=List[AppointmentStatusHistoryRead])
+async def appointment_status_history(
+    appt_id: uuid.UUID,
+    session: AsyncSession = Depends(get_session),
+    _: dict = Depends(require_role(
+        "receptionist", "nurse", "doctor", "hospital_admin",
+    )),
+):
+    """Status changes of one appointment, oldest first (A-07)."""
+    if await session.get(Appointment, appt_id) is None:
+        raise HTTPException(status_code=404, detail="Appointment not found")
+    rows = (await session.execute(
+        select(AppointmentStatusHistory)
+        .where(AppointmentStatusHistory.appointment_id == appt_id)
+        .order_by(AppointmentStatusHistory.changed_at, AppointmentStatusHistory.id)
+    )).scalars().all()
+    return [AppointmentStatusHistoryRead.model_validate(row) for row in rows]
 
 
 # ── Reschedule ────────────────────────────────────────────────────────────────
@@ -355,10 +318,12 @@ async def reschedule_appointment(
 
     previous_slot_time = appt.slot_time
     previous_status = appt.status
+    if appt.original_slot_time is None:
+        appt.original_slot_time = previous_slot_time
     appt.slot_time = _normalize_utc(payload.slot_time)
     if payload.notes is not None:
         appt.notes = payload.notes
-    appt.status = "scheduled"
+    set_status(session, appt, "scheduled", actor_id(current_user), "rescheduled")
     emit_event(session, EventType.APPOINTMENT_RESCHEDULED, ("appointment", appt.id), {
         **appointment_payload(appt),
         "previous_slot_time": previous_slot_time,
@@ -383,6 +348,7 @@ async def reschedule_appointment(
 @router.patch("/{appt_id}/cancel", response_model=AppointmentRead)
 async def cancel_appointment(
     appt_id: uuid.UUID,
+    payload: Optional[AppointmentCancel] = None,
     session: AsyncSession = Depends(get_session),
     current_user: dict = Depends(require_role(
         "receptionist", "hospital_admin",
@@ -397,7 +363,7 @@ async def cancel_appointment(
             detail=f"Cannot cancel appointment with status '{appt.status}'",
         )
     previous_status = appt.status
-    appt.status = "cancelled"
+    set_status(session, appt, "cancelled", actor_id(current_user), payload.reason if payload else None)
     emit_event(session, EventType.APPOINTMENT_CANCELLED, ("appointment", appt.id), {
         **appointment_payload(appt),
         "previous_status": previous_status,
@@ -567,7 +533,7 @@ async def checkin_appointment(
     token_no = token.token_no
 
     # Mark appointment checked_in
-    appt.status = "checked_in"
+    set_status(session, appt, "checked_in", actor_id(current_user))
     emit_event(session, EventType.APPOINTMENT_CHECKED_IN, ("appointment", appt.id), {
         **appointment_payload(appt),
         "visit_id": visit.id,

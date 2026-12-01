@@ -70,6 +70,38 @@ Facility on scheduling:
   `AppointmentRead`).
 - Pharmacy location setup uses the default facility when the tenant has no pharmacy locations yet.
 
+## Appointments (A-07)
+
+`AppointmentRead` (list, get, book, reschedule, cancel) now also returns:
+
+| field | meaning |
+| --- | --- |
+| `channel` | how it was booked: `desk` \| `phone` \| `web` \| `app` \| `home` |
+| `appt_type` | `opd` \| `walkin` \| `home` \| `tele` |
+| `slot_kind` | `slot` (normal) \| `overflow` (A-09); always `slot` for now |
+| `original_slot_time` | the first booked slot; kept when rescheduled |
+| `expected_time` | expected consultation time when the doctor is delayed (A-12); `null` = on time |
+| `hold_expires_at` | for `held` appointments (A-11); `null` otherwise |
+| `disruption_id` | the doctor disruption affecting it (A-12); `null` otherwise |
+| `cancel_reason`, `cancelled_by`, `cancelled_at` | set when cancelled |
+
+`status` may also be `held` (reserved for the hold → confirm flow, A-11; nothing creates it yet; a held
+appointment counts against slot capacity like a scheduled one).
+
+- `POST /api/v1/appointments` accepts optional `channel` and `appt_type`. The old `type`
+  (`walkin` | `phone` | `online`) still works: when `channel`/`appt_type` are missing they come from `type`
+  (walkin → desk/walkin, phone → phone/opd, online → web/opd; no `type` = phone). When only the new fields are
+  sent, `type` is derived for old readers (`walkin` for walk-ins, `online` for web/app, else `phone`).
+  `status`, `slot_kind` and the hold/cancel/disruption fields cannot be set by the client.
+- `PATCH /api/v1/appointments/{id}/cancel` accepts an optional body `{"reason": "..."}` (max 500 chars); an empty
+  body still works. Records `cancel_reason`, `cancelled_by` (user from the token) and `cancelled_at`.
+- `GET /api/v1/appointments/{id}/history` — receptionist, nurse, doctor, hospital_admin: status changes, oldest
+  first: `from_status` (`null` for the booking), `to_status`, `actor_user_id`, `reason`, `changed_at`. Booking,
+  check-in, cancel and a reschedule that changes the status are recorded; existing appointments have no history
+  before A-07.
+- `GET /api/v1/appointments?date=` uses the tenant timezone and covers the whole local day (it used to stop at
+  23:00 IST). Patients and doctors are loaded in two batched queries, not one per appointment.
+
 ## Patient Notifications (A-05)
 
 Patient messages are never sent from a request. Booking, registration and pharmacy payment call
