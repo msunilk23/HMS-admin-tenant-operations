@@ -224,7 +224,7 @@ fall back to the default facility. (2) Availability uses the tenant timezone, no
 includes `facility_id` with rows under two old ids would fail the migration). (4) Tokens issued before 0100 may
 carry an old pharmacy facility id until they expire or the user logs in again.
 
-### [ ] A-07 Appointment model extension — week 2 — depends A-06
+### [x] A-07 Appointment model extension — week 2 — depends A-06
 **Scope:**
 - New columns: `channel` (desk|phone|web|app|home), `appt_type` (opd|walkin|home|tele), `facility_id`,
   `status` adds `held`, `hold_expires_at`, `original_slot_time`, `expected_time`, `disruption_id`,
@@ -236,6 +236,13 @@ carry an old pharmacy facility id until they expire or the user logs in again.
 - Status history table `appointment_status_history` (from, to, actor, reason, at).
 **Acceptance criteria:** existing appointment tests pass unchanged; new fields round-trip through API;
 list of 200 appointments issues a constant number of queries.
+**Done (#25):** migration 0101; old `type` kept and mapped both ways; `GET /appointments/{id}/history`; cancel takes
+an optional reason; list batch-loads patients/doctors (≤ 4 queries) and its date filter now uses the tenant timezone
+for the whole local day (it stopped at 23:00 IST).
+**Follow-ups:** (1) `held` is reserved but nothing creates it; a held appointment counts against capacity → release
+of expired holds in A-11. (2) `disruption_id` has no FK until `schedule_disruptions` exists (A-12). (3) Appointments
+from before A-07 have no history rows. (4) No endpoint sets `confirmed`, `completed` or `no_show` yet. (5) Booking
+still also takes an in-process `asyncio.Lock` besides the PostgreSQL row lock → remove when booking is next touched.
 
 ### [ ] A-08 Public and field API foundation — week 2 — depends A-05
 **Scope:**
