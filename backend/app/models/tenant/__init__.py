@@ -1,7 +1,7 @@
 from app.models.tenant.department import Department
 from app.models.tenant.doctor import Doctor
 from app.models.tenant.patient import Patient
-from app.models.tenant.appointment import Appointment
+from app.models.tenant.appointment import Appointment, AppointmentStatusHistory
 from app.models.tenant.queue_token import QueueToken
 from app.models.tenant.visit import Visit
 from app.models.tenant.vitals import Vitals
@@ -57,6 +57,7 @@ __all__ = [
     "Doctor",
     "Patient",
     "Appointment",
+    "AppointmentStatusHistory",
     "QueueToken",
     "Visit",
     "Vitals",

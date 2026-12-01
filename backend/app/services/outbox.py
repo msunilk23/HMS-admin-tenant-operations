@@ -117,6 +117,9 @@ def appointment_payload(appt: Any) -> dict[str, Any]:
         "department_id": appt.department_id,
         "slot_time": appt.slot_time,
         "appointment_type": appt.type,
+        "channel": getattr(appt, "channel", None),
+        "appt_type": getattr(appt, "appt_type", None),
+        "facility_id": getattr(appt, "facility_id", None),
         "status": appt.status,
     }
 

@@ -26,7 +26,7 @@ from app.api.v1.appointments import checkin_appointment
 from app.api.v1.queue import issue_token
 from app.db.base import Base
 from app.models.tenant.outbox_event import OutboxEvent
-from app.models.tenant.appointment import Appointment
+from app.models.tenant.appointment import Appointment, AppointmentStatusHistory
 from app.models.tenant.facility import Facility
 from app.models.tenant.audit_log import AuditLog
 from app.models.tenant.doctor import Doctor
@@ -48,6 +48,7 @@ _TABLES = [
     Doctor.__table__,
     Facility.__table__,  # A-06: schedules/appointments reference facilities
     Appointment.__table__,
+    AppointmentStatusHistory.__table__,  # A-07: status changes are recorded
     Visit.__table__,
     QueueToken.__table__,
     TokenCounter.__table__,
