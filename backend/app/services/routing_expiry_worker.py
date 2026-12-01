@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import logging
 import uuid
 
@@ -35,15 +34,3 @@ async def expire_all_tenant_routes() -> int:
         finally:
             tenant_schema_var.reset(token)
     return total
-
-
-async def routing_expiry_loop(stop_event: asyncio.Event) -> None:
-    while not stop_event.is_set():
-        try:
-            await expire_all_tenant_routes()
-        except Exception:
-            logger.exception("PF-1 route expiry worker iteration failed")
-        try:
-            await asyncio.wait_for(stop_event.wait(), timeout=EXPIRY_INTERVAL_SECONDS)
-        except asyncio.TimeoutError:
-            continue

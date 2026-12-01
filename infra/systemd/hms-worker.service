@@ -1,0 +1,30 @@
+# HMS background worker (A-04): outbox consumer + periodic jobs.
+# Runs separately from the API (uvicorn), which starts no background loops.
+# Several instances may run: outbox claims use FOR UPDATE SKIP LOCKED and each
+# periodic job holds a PostgreSQL advisory lock while it runs.
+#
+# Install:  sudo cp infra/systemd/hms-worker.service /etc/systemd/system/
+#           sudo systemctl daemon-reload && sudo systemctl enable --now hms-worker
+# Logs:     journalctl -u hms-worker -f
+# Adjust User/paths to the server layout. Configuration comes from /app/HMS/backend/.env.
+
+[Unit]
+Description=HMS background worker (outbox + periodic jobs)
+After=network-online.target postgresql.service redis-server.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=devuser
+WorkingDirectory=/app/HMS/backend
+ExecStart=/app/HMS/backend/.venv/bin/python -m app.worker
+Restart=always
+RestartSec=5
+# SIGTERM: finish the current cycle (one batch per tenant), then exit.
+KillSignal=SIGTERM
+TimeoutStopSec=60
+Environment=PYTHONUNBUFFERED=1
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

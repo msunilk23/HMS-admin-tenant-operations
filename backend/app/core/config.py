@@ -27,6 +27,14 @@ class Settings(BaseSettings):
     SCHEDULE_MAX_CAPACITY: int = 100
     PHARMACY_RESERVATION_TTL_MINUTES: int = 15
 
+    # Background worker (A-04): outbox consumer and periodic jobs.
+    WORKER_POLL_INTERVAL_SECONDS: float = 2.0
+    OUTBOX_BATCH_SIZE: int = 20
+    OUTBOX_MAX_ATTEMPTS: int = 8
+    OUTBOX_LEASE_SECONDS: int = 300
+    OUTBOX_BACKOFF_BASE_SECONDS: float = 10.0
+    OUTBOX_BACKOFF_MAX_SECONDS: float = 3600.0
+
     # CORS
     ALLOWED_ORIGINS: List[str] = ["http://localhost:5173", "http://localhost:3000"]
 
