@@ -51,3 +51,33 @@ stateDiagram-v2
 `OUT_OF_STOCK` may be retained as an operational stock condition/status where the existing implementation requires it, but it must not invalidate the doctor's prescription. A zero-stock item may result in `OUTSIDE_PURCHASE` or partial fulfillment while the original prescription remains unchanged.
 
 Stock deduction occurs only for quantities actually dispensed.
+
+---
+
+## Outbox event state (A-03)
+
+Every business event is written to the tenant table `outbox_events` by `emit_event()` in the same
+transaction as the change; a rolled-back change leaves no event. The worker (A-04) moves rows through:
+
+```mermaid
+stateDiagram-v2
+    [*] --> pending: emit_event() + COMMIT
+    pending --> processing: worker claims (FOR UPDATE SKIP LOCKED)
+    processing --> done: handler succeeded
+    processing --> pending: handler failed, attempts < N (available_at pushed back)
+    processing --> dead: handler failed, attempts = N (last_error kept)
+```
+
+Events emitted today (payload = IDs and non-sensitive fields only; names, phone numbers, e-mail,
+Aadhaar and UHID are rejected by `emit_event()`):
+
+| Event type | Aggregate | Emitted when |
+| --- | --- | --- |
+| `appointment.booked` | appointment | `POST /api/v1/appointments` |
+| `appointment.rescheduled` | appointment | `PATCH /api/v1/appointments/{id}/reschedule` |
+| `appointment.cancelled` | appointment | `PATCH /api/v1/appointments/{id}/cancel` |
+| `appointment.checked_in` | appointment | `POST /api/v1/appointments/{id}/checkin` |
+| `visit.closed` | visit | `VisitWorkflowService.transition(..., CLOSED)` |
+| `invoice.paid` | invoice | an invoice becomes fully `paid` by a payment (desk payment, Razorpay webhook or sync, pharmacy cash or Razorpay verify). Not emitted for ₹0 fee-waived invoices created already `paid`. |
+
+The existing WebSocket broadcasts are unchanged; they remain best-effort UI notifications, not the system of record.

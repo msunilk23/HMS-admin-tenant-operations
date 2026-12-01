@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.engine import tenant_schema_var
 from app.services.audit_service import record_audit
+from app.services.outbox import emit_visit_closed
 
 
 class VisitStatus(StrEnum):
@@ -127,4 +128,6 @@ class VisitWorkflowService:
                 "timestamp": timestamp.isoformat(),
             },
         )
+        if next_status == VisitStatus.CLOSED:
+            emit_visit_closed(session, visit)
         return visit

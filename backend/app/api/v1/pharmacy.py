@@ -47,6 +47,7 @@ from app.models.tenant.inventory_batch import InventoryBatch
 from app.models.tenant.pharmacy_location import PharmacyLocation
 from app.models.tenant.stock_transaction import StockTransaction
 from app.services.inventory_service import get_fefo_batches_for_medicine, get_location_medicine_balance, reconcile_inventory_batch
+from app.services.outbox import emit_invoice_paid
 from app.services.inventory_service import create_inventory_from_grn_item, record_stock_adjustment
 from app.services.visit_workflow import VisitTransitionSource, VisitWorkflowService
 from app.websocket.manager import ws_manager
@@ -1606,6 +1607,7 @@ async def bill_pharmacy_dispense(
         invoice.paid_amount = float(total)
         invoice.paid_at = datetime.now(timezone.utc)
         invoice.billing_completed_at = invoice.paid_at
+        emit_invoice_paid(session, invoice)
         record_audit(session, current_user=current_user, action="PHARMACY_PAYMENT_INITIATED", resource_type="invoice", resource_id=invoice.id, patient_id=dispense.patient_id, visit_id=dispense.visit_id, new_value={"invoice_id": str(invoice.id), "dispense_id": str(dispense.id), "payment_method": "cash", "amount": float(invoice.total)})
         record_audit(session, current_user=current_user, action="PHARMACY_PAYMENT_COMPLETED", resource_type="invoice", resource_id=invoice.id, patient_id=dispense.patient_id, visit_id=dispense.visit_id, new_value={"invoice_id": str(invoice.id), "dispense_id": str(dispense.id), "payment_method": "cash", "amount": float(invoice.total)})
         
@@ -1820,6 +1822,7 @@ async def verify_pharmacy_payment(
     invoice.payment_method = payment.get("method", "razorpay")
     invoice.status = "paid"
     invoice.paid_at = datetime.now(timezone.utc)
+    emit_invoice_paid(session, invoice)
     dispense = await session.get(PharmacyDispense, invoice.pharmacy_dispense_id) if invoice.pharmacy_dispense_id else None
     if dispense is not None:
         try:

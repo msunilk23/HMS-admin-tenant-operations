@@ -48,6 +48,7 @@ from app.models.tenant.p31_p34 import (
 )
 
 from app.models.tenant.kiosk_device import KioskDevice
+from app.models.tenant.outbox_event import OutboxEvent
 
 __all__ = [
     "Department",
@@ -130,4 +131,5 @@ __all__ = [
     "PharmacyAlertConfiguration",
     "PharmacyDashboardOperation",
     "KioskDevice",
+    "OutboxEvent",
 ]

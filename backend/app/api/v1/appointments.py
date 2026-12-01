@@ -41,6 +41,7 @@ from app.models.public.user import Tenant
 from app.services.token_allocation import TokenAllocationConflict, allocate_and_create_token
 from app.services.visit_workflow import VisitTransitionSource, VisitWorkflowService
 from app.services.doctor_availability_service import available_slots, validate_slot
+from app.services.outbox import EventType, appointment_payload, emit_event
 from app.websocket.manager import ws_manager
 
 router = APIRouter(dependencies=[Depends(require_feature("appointments"))])
@@ -270,6 +271,10 @@ async def book_appointment(
             booked_by_user_id=booked_by_user_id,
         )
         session.add(appt)
+        emit_event(session, EventType.APPOINTMENT_BOOKED, ("appointment", appt.id), {
+            **appointment_payload(appt),
+            "booked_by_user_id": booked_by_user_id,
+        })
         await session.commit()
         await session.refresh(appt)
 
@@ -356,10 +361,17 @@ async def reschedule_appointment(
     if booked_count >= matching_slot.capacity:
         raise HTTPException(status_code=409, detail="New slot capacity reached for this doctor")
 
+    previous_slot_time = appt.slot_time
+    previous_status = appt.status
     appt.slot_time = _normalize_utc(payload.slot_time)
     if payload.notes is not None:
         appt.notes = payload.notes
     appt.status = "scheduled"
+    emit_event(session, EventType.APPOINTMENT_RESCHEDULED, ("appointment", appt.id), {
+        **appointment_payload(appt),
+        "previous_slot_time": previous_slot_time,
+        "previous_status": previous_status,
+    })
 
     await session.commit()
     await session.refresh(appt)
@@ -392,7 +404,12 @@ async def cancel_appointment(
             status_code=400,
             detail=f"Cannot cancel appointment with status '{appt.status}'",
         )
+    previous_status = appt.status
     appt.status = "cancelled"
+    emit_event(session, EventType.APPOINTMENT_CANCELLED, ("appointment", appt.id), {
+        **appointment_payload(appt),
+        "previous_status": previous_status,
+    })
     await session.commit()
     await session.refresh(appt)
 
@@ -559,6 +576,13 @@ async def checkin_appointment(
 
     # Mark appointment checked_in
     appt.status = "checked_in"
+    emit_event(session, EventType.APPOINTMENT_CHECKED_IN, ("appointment", appt.id), {
+        **appointment_payload(appt),
+        "visit_id": visit.id,
+        "token_id": token.id,
+        "token_no": token_no,
+        "queue_type": "consultation",
+    })
 
     await session.commit()
     await session.refresh(visit)

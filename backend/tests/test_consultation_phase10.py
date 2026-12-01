@@ -19,6 +19,7 @@ def _compile_jsonb_as_json(type_, compiler, **kw):
 
 from app.api.v1.consultations import create_consultation, update_consultation
 from app.db.base import Base
+from app.models.tenant.outbox_event import OutboxEvent
 from app.models.tenant.audit_log import AuditLog
 from app.models.tenant.consultation import Consultation
 from app.models.tenant.document import DocumentVersion, DocumentVersionCounter
@@ -37,6 +38,7 @@ from app.schemas.consultation import ConsultationCreate, ConsultationUpdate
 CURRENT_USER = {"sub": str(uuid.uuid4()), "tenant_schema": "test_tenant", "role": "doctor"}
 
 _TABLES = [
+    OutboxEvent.__table__,  # A-03: emit_event() writes here in the same transaction
     Patient.__table__,
     Doctor.__table__,
     Visit.__table__,
