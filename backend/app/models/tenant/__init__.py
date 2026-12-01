@@ -51,6 +51,7 @@ from app.models.tenant.kiosk_device import KioskDevice
 from app.models.tenant.outbox_event import OutboxEvent
 from app.models.tenant.notification import Notification, NotificationTemplate
 from app.models.tenant.facility import Facility
+from app.models.tenant.client_auth import FieldStaffDevice, PatientOtpChallenge, PatientSession
 
 __all__ = [
     "Department",
@@ -58,6 +59,9 @@ __all__ = [
     "Patient",
     "Appointment",
     "AppointmentStatusHistory",
+    "FieldStaffDevice",
+    "PatientOtpChallenge",
+    "PatientSession",
     "QueueToken",
     "Visit",
     "Vitals",

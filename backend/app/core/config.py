@@ -44,6 +44,24 @@ class Settings(BaseSettings):
     DOCUMENT_LINK_TTL_HOURS: int = 168
     PUBLIC_DOCUMENT_RATE_LIMIT_PER_MINUTE: int = 30
 
+    # Public (patient) and field API (A-08). Patient/field tokens are signed with
+    # keys derived from SECRET_KEY for that purpose only, never the staff key.
+    PUBLIC_RATE_LIMIT_PER_MINUTE: int = 120           # per IP, all /api/public/v1/{slug}/... routes
+    PATIENT_ACCESS_TOKEN_MINUTES: int = 15
+    PATIENT_REFRESH_TOKEN_DAYS: int = 30
+    OTP_LENGTH: int = 6
+    OTP_TTL_SECONDS: int = 300
+    OTP_MAX_VERIFY_ATTEMPTS: int = 5                  # per code; then a new code is needed
+    OTP_SEND_LIMIT_PER_PHONE: int = 3                 # per OTP_RATE_WINDOW_SECONDS
+    OTP_SEND_LIMIT_PER_IP: int = 10
+    OTP_VERIFY_LIMIT_PER_PHONE: int = 10              # failed + successful attempts; then locked out
+    OTP_VERIFY_LIMIT_PER_IP: int = 30
+    OTP_RATE_WINDOW_SECONDS: int = 900
+    FIELD_ACCESS_TOKEN_MINUTES: int = 60
+    FIELD_REFRESH_TOKEN_DAYS: int = 7
+    FIELD_LOGIN_LIMIT_PER_USERNAME: int = 10          # per OTP_RATE_WINDOW_SECONDS
+    FIELD_LOGIN_LIMIT_PER_IP: int = 30
+
     # CORS
     ALLOWED_ORIGINS: List[str] = ["http://localhost:5173", "http://localhost:3000"]
 

@@ -70,6 +70,59 @@ Facility on scheduling:
   `AppointmentRead`).
 - Pharmacy location setup uses the default facility when the tenant has no pharmacy locations yet.
 
+## Public and field APIs (A-08)
+
+Three route groups, each accepting only its own kind of bearer token (the middleware answers `403` for the wrong
+kind; patient and field tokens are signed with their own keys derived from `SECRET_KEY`, so they never verify as
+staff tokens):
+
+| group | callers | token | tenant from |
+| --- | --- | --- | --- |
+| `/api/v1/...` | staff web app | staff JWT | the token |
+| `/api/public/v1/{tenant_slug}/...` | website, patient app | patient token (or none) | the URL slug |
+| `/api/field/v1/...` | field-staff app | field-staff token | the token |
+
+`/api/public/v1/documents/{token}` (A-05) has no slug: the tenant comes from the signed link.
+
+**Tenant slug.** `tenants.slug` (lower case, `a-z0-9-`, unique). Existing tenants got the schema name with `_` → `-`;
+new tenants get it the same way. An unknown slug or inactive hospital returns `404`. A patient token is only
+accepted for the hospital that issued it (`403` otherwise).
+
+**Rate limits (Redis).** Every `/{tenant_slug}/...` route: `PUBLIC_RATE_LIMIT_PER_MINUTE` per IP (fails open).
+OTP send: `OTP_SEND_LIMIT_PER_PHONE` and `OTP_SEND_LIMIT_PER_IP`; OTP verify: `OTP_VERIFY_LIMIT_PER_PHONE` and
+`OTP_VERIFY_LIMIT_PER_IP`; field login: `FIELD_LOGIN_LIMIT_PER_USERNAME` and `FIELD_LOGIN_LIMIT_PER_IP` — all per
+`OTP_RATE_WINDOW_SECONDS` (default 15 min). Over the limit: `429`. These credential limits **fail closed**: if Redis
+is unreachable they answer `503`.
+
+Patient sign-in (`/api/public/v1/{tenant_slug}/auth/...`):
+
+- `POST otp/send` `{phone}` (10-digit Indian mobile; `+91`/`0` prefix allowed) → `202 {challenge_id, expires_in}`.
+  The same answer whether or not the phone belongs to a patient. HMS generates the code, stores only an HMAC of it,
+  and the worker sends it with the tenant's MSG91 OTP template (`patient.otp_requested` outbox event; the payload
+  holds only the challenge id). The code is valid `OTP_TTL_SECONDS` (default 5 min).
+- `POST otp/verify` `{challenge_id, otp}` → `{access_token, refresh_token, token_type, expires_in, patients}`.
+  `patients` lists everyone registered with that phone (`id`, `first_name`, `uhid`) so a family can choose; the
+  access token carries `role=patient` and `patient_ids`. A code works once and allows `OTP_MAX_VERIFY_ATTEMPTS`
+  tries. Wrong or expired code: `400`.
+- `POST refresh` `{refresh_token}` → new token pair. Refresh tokens rotate; presenting an older one ends the session
+  (`401`).
+- `POST logout` `{refresh_token}` → `204`.
+- `GET /api/public/v1/{tenant_slug}/me` (patient token) → `{patients}`.
+
+Access tokens last `PATIENT_ACCESS_TOKEN_MINUTES` (15), sessions `PATIENT_REFRESH_TOKEN_DAYS` (30).
+
+Field staff (`role=field_staff`, created by a hospital admin through `POST /api/v1/users`; they cannot sign in on
+`/api/v1/auth/login`, `403`):
+
+- `POST /api/field/v1/auth/login` `{login_id, password, device_id}` → `{access_token, refresh_token, token_type,
+  expires_in, must_change_password, device_registered}`. The first login registers the device (only a SHA-256 of
+  `device_id` is stored); a login from another device is refused (`403`) until an admin releases it.
+- `POST /api/field/v1/auth/refresh` `{refresh_token}`.
+- `POST /api/field/v1/auth/change-password` `{current_password, new_password}` → new tokens; older sessions end.
+- `GET /api/field/v1/me`.
+- `POST /api/v1/users/{user_id}/field-device/release` (hospital_admin, same tenant) releases the device and ends the
+  user's sessions; the next login registers a new device. Audited.
+
 ## Appointments (A-07)
 
 `AppointmentRead` (list, get, book, reschedule, cancel) now also returns:

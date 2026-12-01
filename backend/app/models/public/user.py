@@ -1,4 +1,5 @@
 """Public schema models — shared across all tenants."""
+import re
 import secrets
 import uuid
 from datetime import datetime
@@ -11,12 +12,29 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.db.base import Base, TimestampMixin
 
 
+SLUG_PATTERN = r"^[a-z0-9][a-z0-9-]{1,62}$"
+
+
+def slug_from_schema(schema_name: str) -> str | None:
+    """Default public slug (A-08): the schema name in lower case with ``_`` → ``-``; None if that is no valid slug."""
+    slug = schema_name.lower().replace("_", "-").strip("-")
+    return slug if re.match(SLUG_PATTERN, slug) else None
+
+
+def _default_slug(context) -> str | None:
+    schema_name = context.get_current_parameters().get("schema_name")
+    return slug_from_schema(schema_name) if schema_name else None
+
+
 class Tenant(Base, TimestampMixin):
     __tablename__ = "tenants"
+    # ck_tenants_slug_format (slug ~ '^[a-z0-9][a-z0-9-]{1,62}$') exists in PostgreSQL only (migration 0102).
     __table_args__ = {"schema": "public"}
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     schema_name: Mapped[str] = mapped_column(String(63), unique=True, nullable=False)
+    # Public URL key for website/app routes: /api/public/v1/{slug}/... (A-08). NULL = not reachable publicly.
+    slug: Mapped[Optional[str]] = mapped_column(String(63), unique=True, nullable=True, default=_default_slug)
     hospital_name: Mapped[str] = mapped_column(String(255), nullable=False)
     contact_email: Mapped[str] = mapped_column(String(255), nullable=False)
     contact_phone: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
