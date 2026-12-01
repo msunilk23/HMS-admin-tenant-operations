@@ -86,7 +86,7 @@ databases. Remove the DDL from `init_db()` and delete `ensure_schema.py` from th
 - Booking writes exactly one `appointment.booked` event; a rolled-back booking writes none.
 - Payload contains IDs only plus non-sensitive fields (no phone, no name).
 
-### [ ] A-04 Worker process — weeks 1–2 — depends A-03
+### [x] A-04 Worker process — weeks 1–2 — depends A-03
 **Goal:** All background work runs outside the API process.
 **Scope:**
 - `app/worker/` entry point (`python -m app.worker`), run as its own process: a systemd unit
