@@ -209,12 +209,20 @@ differences, moving document files, lab reports on Cloudinary.
 - The guard test fails when a model column is missing from the migrated schema and when a new type/nullability
   difference appears; it passes on the current head.
 
-### [ ] A-06 Facilities master — week 1 — depends A-02
+### [x] A-06 Facilities master — week 1 — depends A-02
 **Scope:** Tenant table `facilities` (id, code, name, address, timezone, is_active). Migrate existing
 `facility_id` values to a default facility row and add FKs where the column exists. Add `facility_id` to
 `doctor_schedules` and `appointments`. Admin CRUD API.
 **Acceptance criteria:** availability can be filtered by facility; existing data belongs to the default
 facility after migration; tests for both.
+**Done (#24):** migration 0100 — default facility `MAIN` with id = tenant id; all existing `facility_id` values
+merged into it (NULL kept on tenant-wide config tables); FKs on every `facility_id` column (31 in dev).
+`appointments.facility_id` is added here, so A-07 doesn't need to add it again.
+**Follow-ups:** (1) login still derives the facility from `pharmacy_locations` and gives none when there are none;
+fall back to the default facility. (2) Availability uses the tenant timezone, not `facilities.timezone`.
+(3) Run 0100 on a copy of staging data before production (it rewrites facility ids; a unique constraint that
+includes `facility_id` with rows under two old ids would fail the migration). (4) Tokens issued before 0100 may
+carry an old pharmacy facility id until they expire or the user logs in again.
 
 ### [ ] A-07 Appointment model extension — week 2 — depends A-06
 **Scope:**
