@@ -190,12 +190,14 @@ async def list_appointments(
 async def get_slots(
     doctor_id: uuid.UUID,
     slot_date: date = Query(..., alias="date"),
+    facility_id: Optional[uuid.UUID] = None,
     session: AsyncSession = Depends(get_session),
     _: dict = Depends(require_role(
         "receptionist", "hospital_admin",
     )),
 ):
-    _, generated = await available_slots(session, doctor_id, slot_date, tenant_schema=_.get("tenant_schema"))
+    _, generated = await available_slots(session, doctor_id, slot_date, tenant_schema=_.get("tenant_schema"),
+                                         facility_id=facility_id)
     return [SlotInfo.model_validate(slot.model_dump()) for slot in generated]
 
 
@@ -269,6 +271,7 @@ async def book_appointment(
             notes=payload.notes,
             status="scheduled",
             booked_by_user_id=booked_by_user_id,
+            facility_id=matching_schedule.facility_id,   # A-06: the facility of the booked session
         )
         session.add(appt)
         emit_event(session, EventType.APPOINTMENT_BOOKED, ("appointment", appt.id), {

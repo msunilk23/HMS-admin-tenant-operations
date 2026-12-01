@@ -119,6 +119,11 @@ async def _add(schema: str, *objects):
     await engine.dispose()
 
 
+async def _default_facility(schema: str) -> uuid.UUID:
+    """The tenant's default facility (A-06: facility_id columns reference facilities)."""
+    return (await _fetch(schema, "SELECT id FROM facilities WHERE is_default"))[0]["id"]
+
+
 def _templates(*, whatsapp=True, sms=True, key="appt_confirmed",
                variables=("patient_name", "hospital_name", "appointment_date", "appointment_time", "doctor_name"),
                buttons=("confirm", "reschedule", "cancel"), has_document=False):
@@ -238,7 +243,8 @@ async def _seed_booking(schema):
                     consultation_fee=0)
     schedule = DoctorSchedule(id=uuid.uuid4(), doctor_id=doctor.id, weekday=day.weekday(), start_time=time(9, 0),
                               end_time=time(12, 0), slot_duration_minutes=60, capacity=1,
-                              effective_from=day, effective_to=day, is_active=True)
+                              effective_from=day, effective_to=day, is_active=True,
+                              facility_id=await _default_facility(schema))
     await _add(schema, patient, doctor, schedule, *_templates())
     return patient, doctor, day
 
@@ -634,7 +640,7 @@ def test_prescription_ready_sends_in_house_pdf_link(schema, monkeypatch):
 
     async def go():
         patient = _patient()
-        visit = Visit(id=uuid.uuid4(), facility_id=uuid.uuid4(), patient_id=patient.id, uhid=patient.uhid, status="CLOSED")
+        visit = Visit(id=uuid.uuid4(), facility_id=await _default_facility(schema), patient_id=patient.id, uhid=patient.uhid, status="CLOSED")
         rx = Prescription(id=uuid.uuid4(), visit_id=visit.id, uhid=patient.uhid, status="finalized",
                           medicines=[], created_at=datetime.now(timezone.utc))
         from app.core.prescription_pdf_service import canonical_prescription_snapshot

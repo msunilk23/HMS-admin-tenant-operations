@@ -320,7 +320,9 @@ async def _seed_rows_missing_uhid(schema: str) -> dict:
             "VALUES (:id, 'UH-A02-0001', 'Test', 'Patient', 'other', '0000000000')"), {"id": ids["patient"]})
         await conn.execute(text(
             "INSERT INTO visits (id, patient_id, facility_id, uhid) VALUES (:id, :p, :f, NULL)"),
-            {"id": ids["visit"], "p": ids["patient"], "f": uuid.uuid4()})
+            {"id": ids["visit"], "p": ids["patient"],
+             # A-06: visits.facility_id references facilities (the FK from 0100 is present here)
+             "f": (await conn.execute(text("SELECT id FROM facilities WHERE is_default"))).scalar_one()})
         await conn.execute(text(
             "INSERT INTO queue_tokens (id, patient_id, token_no, queue_type, token_date, token_scope, uhid) "
             "VALUES (:id, :p, 1, 'consultation', current_date, 'queue:consultation', NULL)"),

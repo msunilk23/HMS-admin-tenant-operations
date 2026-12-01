@@ -19,6 +19,7 @@ from app.schemas.doctor_schedule import (
 )
 from app.services.audit_service import record_audit
 from app.services.doctor_availability_service import available_slots
+from app.services.facility_service import FacilityError, resolve_facility_id
 
 router = APIRouter(dependencies=[Depends(require_feature("appointments"))])
 
@@ -89,9 +90,13 @@ async def create_doctor_schedule(
     existing = (await session.execute(select(DoctorSchedule).where(DoctorSchedule.doctor_id == payload.doctor_id))).scalars().all()
     if _check_overlap(existing, payload):
         raise HTTPException(status_code=409, detail="Schedule overlaps an active session")
-    schedule = DoctorSchedule(id=uuid.uuid4(), **payload.model_dump())
+    try:
+        facility_id = await resolve_facility_id(session, payload.facility_id)
+    except FacilityError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    schedule = DoctorSchedule(id=uuid.uuid4(), **payload.model_dump(exclude={"facility_id"}), facility_id=facility_id)
     session.add(schedule)
-    record_audit(session, current_user=current_user, action="SCHEDULE_CREATED", resource_type="doctor_schedule", resource_id=schedule.id, new_value={"doctor_id": str(payload.doctor_id)})
+    record_audit(session, current_user=current_user, action="SCHEDULE_CREATED", resource_type="doctor_schedule", resource_id=schedule.id, new_value={"doctor_id": str(payload.doctor_id), "facility_id": str(facility_id)})
     await session.commit()
     await session.refresh(schedule)
     return schedule
@@ -120,6 +125,11 @@ async def update_doctor_schedule(
     if not schedule:
         raise HTTPException(status_code=404, detail="Doctor schedule not found")
     values = payload.model_dump(exclude_unset=True)
+    if "facility_id" in values:
+        try:
+            values["facility_id"] = await resolve_facility_id(session, values["facility_id"])
+        except FacilityError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
     candidate = DoctorScheduleCreate(
         doctor_id=schedule.doctor_id,
         department_id=values.get("department_id", schedule.department_id),
@@ -213,7 +223,7 @@ async def deactivate_schedule_exception(doctor_id: uuid.UUID, exception_id: uuid
 
 
 @router.get("/{doctor_id}/availability", response_model=list[DoctorAvailabilityDay])
-async def doctor_availability(doctor_id: uuid.UUID, from_date: date = Query(...), to_date: date | None = Query(None), session: AsyncSession = Depends(get_session), current_user: dict = Depends(require_role("receptionist", "doctor", "hospital_admin"))):
+async def doctor_availability(doctor_id: uuid.UUID, from_date: date = Query(...), to_date: date | None = Query(None), facility_id: uuid.UUID | None = None, session: AsyncSession = Depends(get_session), current_user: dict = Depends(require_role("receptionist", "doctor", "hospital_admin"))):
     if to_date is None:
         to_date = from_date
     if to_date < from_date or (to_date - from_date).days > 31:
@@ -225,7 +235,7 @@ async def doctor_availability(doctor_id: uuid.UUID, from_date: date = Query(...)
     days = []
     current_date = from_date
     while current_date <= to_date:
-        timezone_name, slots = await available_slots(session, doctor_id, current_date, tenant_schema=current_user.get("tenant_schema"))
+        timezone_name, slots = await available_slots(session, doctor_id, current_date, tenant_schema=current_user.get("tenant_schema"), facility_id=facility_id)
         days.append(DoctorAvailabilityDay(date=current_date, timezone=timezone_name, slots=slots))
         current_date = current_date.fromordinal(current_date.toordinal() + 1)
     return days

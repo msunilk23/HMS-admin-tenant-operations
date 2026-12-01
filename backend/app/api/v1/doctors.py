@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.services.facility_service import FacilityError, resolve_facility_id
 from app.core.dependencies import require_role
 from app.core.security import hash_password, generate_temp_password
 from app.core.sms import send_doctor_credentials
@@ -178,7 +179,12 @@ async def onboard_doctor(
             ):
                 raise HTTPException(status_code=409, detail="Schedule sessions overlap")
             existing_ranges.append(schedule_payload)
-            session.add(DoctorSchedule(doctor_id=doctor.id, **schedule_payload.model_dump(exclude={"doctor_id"})))
+            try:
+                schedule_facility_id = await resolve_facility_id(session, schedule_payload.facility_id)
+            except FacilityError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+            session.add(DoctorSchedule(doctor_id=doctor.id, facility_id=schedule_facility_id,
+                                       **schedule_payload.model_dump(exclude={"doctor_id", "facility_id"})))
     await session.commit()
     await session.refresh(doctor)
     enriched = await _enrich(doctor, session)

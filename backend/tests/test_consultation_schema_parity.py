@@ -122,9 +122,8 @@ async def test_consultation_lifecycle_columns_backfill_from_visit_state(tenant_s
             INSERT INTO patients (id, uhid, first_name, last_name, gender, phone)
             VALUES (:patient, 'PARITY-1', 'Parity', 'Patient', 'female', '9000000000')
         """), {"patient": patient_id})
-        facility_id = (await conn.execute(
-            text("SELECT id FROM public.tenants WHERE schema_name = :schema"),
-            {"schema": schema},
+        facility_id = (await conn.execute(  # A-06: visits.facility_id references facilities
+            text(f'SELECT id FROM "{schema}".facilities WHERE is_default'),
         )).scalar_one()
         await conn.execute(text("""
             INSERT INTO doctors (id, user_id, full_name, specialization, department_id, is_active)

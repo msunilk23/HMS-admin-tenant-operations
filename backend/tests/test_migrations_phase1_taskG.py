@@ -279,13 +279,14 @@ async def _provision_pre_remediation_queue_tokens(engine, schema: str):
     exercise migration 0044's remediation logic in isolation."""
     from app.db.base import Base
     from app.models.tenant.appointment import Appointment
+    from app.models.tenant.facility import Facility
     from app.models.tenant.department import Department
     from app.models.tenant.doctor import Doctor
     from app.models.tenant.patient import Patient
     from app.models.tenant.queue_token import QueueToken
     from app.models.tenant.visit import Visit
 
-    tables = [Department.__table__, Doctor.__table__, Appointment.__table__, Patient.__table__, Visit.__table__, QueueToken.__table__]
+    tables = [Facility.__table__, Department.__table__, Doctor.__table__, Appointment.__table__, Patient.__table__, Visit.__table__, QueueToken.__table__]
     async with engine.begin() as conn:
         await conn.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
         await conn.execute(text(f'CREATE SCHEMA "{schema}"'))

@@ -43,6 +43,7 @@ from app.models.tenant.inventory_batch import InventoryBatch
 from app.models.tenant.pharmacy_location import PharmacyLocation
 from app.models.tenant.stock_transaction import StockTransaction
 from app.services.inventory_service import get_fefo_batches_for_medicine, get_location_medicine_balance, reconcile_inventory_batch
+from app.services.facility_service import FacilityError, resolve_facility_id
 from app.services.notifications import TemplateKey, hospital_context, send_notification
 from app.services.outbox import emit_invoice_paid
 from app.services.inventory_service import create_inventory_from_grn_item, record_stock_adjustment
@@ -698,6 +699,13 @@ async def list_setup_locations(
     )).scalars().all()
 
 
+async def _default_facility_id(session: AsyncSession) -> uuid.UUID:
+    try:
+        return await resolve_facility_id(session, None)
+    except FacilityError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
 @router.post("/inventory/setup/locations", response_model=PharmacyLocationRead, status_code=201)
 async def create_setup_location(
     payload: PharmacyLocationCreate,
@@ -724,7 +732,7 @@ async def create_setup_location(
 
     location = PharmacyLocation(
         tenant_id=tenant_id,
-        facility_id=facility_ids[0] if facility_ids else uuid.uuid4(),
+        facility_id=facility_ids[0] if facility_ids else await _default_facility_id(session),
         location_code=location_code,
         location_name=payload.location_name,
         location_type="PHARMACY",
