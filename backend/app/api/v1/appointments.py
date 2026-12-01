@@ -36,11 +36,10 @@ from app.schemas.appointment import (
     SlotInfo,
 )
 from app.core.razorpay_service import create_razorpay_order
-from app.core.sms import send_appointment_confirmation
-from app.models.public.user import Tenant
 from app.services.token_allocation import TokenAllocationConflict, allocate_and_create_token
 from app.services.visit_workflow import VisitTransitionSource, VisitWorkflowService
 from app.services.doctor_availability_service import available_slots, validate_slot
+from app.services.notifications import TemplateKey, hospital_context, send_notification
 from app.services.outbox import EventType, appointment_payload, emit_event
 from app.websocket.manager import ws_manager
 
@@ -219,6 +218,7 @@ async def book_appointment(
         raise HTTPException(status_code=404, detail="Doctor not found")
 
     normalized_slot_time = _normalize_utc(payload.slot_time)
+    hospital_name, tenant_tz = await hospital_context(session, current_user.get("tenant_schema"))
 
     slot_lock = await _booking_slot_lock(payload.doctor_id, payload.slot_time)
     async with slot_lock:
@@ -275,6 +275,14 @@ async def book_appointment(
             **appointment_payload(appt),
             "booked_by_user_id": booked_by_user_id,
         })
+        slot_local = normalized_slot_time.astimezone(tenant_tz)
+        send_notification(session, patient, TemplateKey.APPT_CONFIRMED, {
+            "patient_name": patient.first_name,
+            "hospital_name": hospital_name,
+            "appointment_date": slot_local.strftime("%d %b %Y"),
+            "appointment_time": slot_local.strftime("%I:%M %p"),
+            "doctor_name": doctor.full_name,
+        }, appointment_id=appt.id)
         await session.commit()
         await session.refresh(appt)
 
@@ -284,25 +292,6 @@ async def book_appointment(
         "appointment_id": str(appt.id),
         "slot_time": appt.slot_time.isoformat(),
     })
-
-    # ── WhatsApp confirmation ─────────────────────────────────────────────
-    tenant_row = None
-    try:
-        tenant_row = (await session.execute(
-            select(Tenant).where(Tenant.schema_name == tenant)
-        )).scalar_one_or_none()
-    except Exception:
-        tenant_row = None
-    hospital_name = tenant_row.hospital_name if tenant_row else tenant
-    send_appointment_confirmation(
-        to_phone=patient.phone,
-        patient_name=f"{patient.first_name} {patient.last_name}",
-        uhid=patient.uhid,
-        slot_time_utc=appt.slot_time,
-        doctor_name=doctor.full_name if doctor else None,
-        appt_type=appt.type,
-        hospital_name=hospital_name,
-    )
 
     return await _enrich(appt, session)
 
@@ -592,7 +581,8 @@ async def checkin_appointment(
 
     # Razorpay order + POS broadcast if payment needed
     if invoice and needs_payment and doctor:
-        razorpay_order = create_razorpay_order(
+        razorpay_order = await asyncio.to_thread(
+            create_razorpay_order,
             amount_rupees=consultation_fee,
             receipt=str(invoice.id)[:40],
             notes={

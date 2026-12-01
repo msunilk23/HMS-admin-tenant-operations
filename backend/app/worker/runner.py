@@ -9,7 +9,8 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.core.config import settings
 from app.worker.jobs import default_jobs
-from app.worker.outbox_consumer import OutboxConsumer, handlers
+from app.services.notification_delivery import NotificationDelivery
+from app.worker.outbox_consumer import HandlerRegistry, OutboxConsumer
 from app.worker.scheduler import Scheduler
 
 logger = logging.getLogger(__name__)
@@ -21,8 +22,11 @@ class Worker:
         if session_factory is None:
             from app.db.engine import AsyncSessionLocal
             session_factory = AsyncSessionLocal
-        self.consumer = OutboxConsumer(session_factory=session_factory, registry=handlers)
-        self.scheduler = Scheduler(default_jobs(), session_factory=session_factory)
+        delivery = NotificationDelivery(session_factory=session_factory)
+        registry = HandlerRegistry()
+        delivery.register(registry)          # notification.requested / notification.sms_fallback (A-05)
+        self.consumer = OutboxConsumer(session_factory=session_factory, registry=registry)
+        self.scheduler = Scheduler(default_jobs(delivery), session_factory=session_factory)
         self.poll_interval_seconds = poll_interval_seconds
 
     async def run_cycle(self) -> int:

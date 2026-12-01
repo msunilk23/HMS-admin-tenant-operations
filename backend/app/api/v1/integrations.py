@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import hmac
 import json
 import logging
 import uuid
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Any
@@ -19,8 +21,11 @@ from app.integrations.providers import public_provider_catalogue
 from app.models.public.tenant_integration import TenantProviderAuditEvent, TenantProviderConnection, TenantProviderCredentialVersion, TenantProviderWebhookRoute
 from app.models.public.user import Tenant
 from app.models.tenant.invoice import Invoice, Payment, invoice_status_for_payment
+from app.services.notification_webhooks import apply_msg91_reports
 from app.services.outbox import emit_invoice_paid
+from app.worker.outbox_consumer import quoted_schema
 from app.services.tenant_integration_service import (
+    get_msg91_webhook_secret,
     create_connection,
     clear_communication_route,
     disable_connection,
@@ -319,6 +324,72 @@ async def razorpay_webhook(integration_endpoint_id: str, request: Request):
             return {"status": "processed"}
     finally:
         tenant_schema_var.reset(token)
+
+
+@dataclass(frozen=True)
+class MSG91WebhookTarget:
+    tenant_schema: str
+    webhook_secret: str | None
+
+
+async def _resolve_msg91_webhook(integration_endpoint_id: str) -> MSG91WebhookTarget | None:
+    """Tenant and shared secret for an MSG91 webhook endpoint, from the route only."""
+    async with AsyncSessionLocal() as public_session:
+        await public_session.execute(text("SET search_path TO public"))
+        route = await public_session.scalar(
+            select(TenantProviderWebhookRoute).join(
+                TenantProviderConnection, TenantProviderWebhookRoute.connection_id == TenantProviderConnection.id
+            ).where(
+                TenantProviderConnection.endpoint_id == integration_endpoint_id,
+                TenantProviderWebhookRoute.provider == "msg91",
+                TenantProviderWebhookRoute.is_active.is_(True),
+                TenantProviderConnection.status.in_(("TEST", "LIVE")),
+            )
+        )
+        if route is None:
+            return None
+        tenant = await public_session.get(Tenant, route.tenant_id)
+        if tenant is None or not tenant.is_active:
+            return None
+        connection = await public_session.get(TenantProviderConnection, route.connection_id)
+        secret = await get_msg91_webhook_secret(session=public_session, connection=connection)
+        return MSG91WebhookTarget(tenant_schema=tenant.schema_name, webhook_secret=secret)
+
+
+async def _apply_msg91_webhook(tenant_schema: str, items: list) -> int:
+    token = tenant_schema_var.set(tenant_schema)
+    try:
+        async with AsyncSessionLocal() as tenant_session:
+            await tenant_session.execute(text(f"SET search_path TO {quoted_schema(tenant_schema)}, public"))
+            applied = await apply_msg91_reports(tenant_session, items)
+            await tenant_session.commit()
+            return applied
+    finally:
+        tenant_schema_var.reset(token)
+
+
+@webhook_router.post("/webhooks/msg91/{integration_endpoint_id}")
+async def msg91_webhook(integration_endpoint_id: str, request: Request):
+    """MSG91 delivery reports and WhatsApp replies (A-05).
+
+    The tenant comes from the endpoint ID in the URL; the request must carry the
+    connection's webhook secret in ``X-HMS-Webhook-Secret``.
+    """
+    target = await _resolve_msg91_webhook(integration_endpoint_id)
+    if target is None:
+        raise HTTPException(status_code=404, detail="Integration endpoint not found")
+    provided = request.headers.get("X-HMS-Webhook-Secret", "")
+    if not target.webhook_secret or not provided or not hmac.compare_digest(
+        provided.encode(), target.webhook_secret.encode()
+    ):
+        raise HTTPException(status_code=401, detail="Invalid webhook secret")
+    try:
+        body = json.loads(await request.body())
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        raise HTTPException(status_code=400, detail="Invalid JSON") from None
+    items = body if isinstance(body, list) else [body]
+    processed = await _apply_msg91_webhook(target.tenant_schema, [i for i in items if isinstance(i, dict)])
+    return {"status": "ok", "processed": processed}
 
 
 @router.get("/webhooks/twilio/{integration_endpoint_id}")

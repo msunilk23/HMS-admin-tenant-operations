@@ -1,6 +1,7 @@
 """
 Lab Orders API — manage lab tests ordered by doctors and enter results.
 """
+import asyncio
 import uuid
 from datetime import datetime, timezone
 from typing import List, Optional
@@ -441,7 +442,7 @@ async def upload_lab_report(
             # For images (Cloudinary appends extension to URL), strip it for the API call
             if resource_type == "image" and "." in old_public_id.split("/")[-1]:
                 old_public_id = old_public_id.rsplit(".", 1)[0]
-            cloudinary.uploader.destroy(old_public_id, resource_type=resource_type)
+            await asyncio.to_thread(cloudinary.uploader.destroy, old_public_id, resource_type=resource_type)
         except Exception:
             pass  # non-critical
 
@@ -455,7 +456,7 @@ async def upload_lab_report(
     if resource_type == "image" and file.content_type in _MIME_TO_FMT:
         upload_kwargs["format"] = _MIME_TO_FMT[file.content_type]
 
-    upload_result = cloudinary.uploader.upload(io.BytesIO(content), **upload_kwargs)
+    upload_result = await asyncio.to_thread(cloudinary.uploader.upload, io.BytesIO(content), **upload_kwargs)
 
     result.report_url = upload_result["secure_url"]
     await session.commit()

@@ -8,6 +8,7 @@ Token numbering is per-department per-day when department_id is provided,
 falling back to per-queue_type per-day for legacy/undepartment tokens.
 Daily sequence resets at midnight.
 """
+import asyncio
 import uuid
 from datetime import date, datetime, timezone
 from typing import List, Optional
@@ -196,7 +197,8 @@ async def issue_token(
     # Create Razorpay order and push to POS screen (if payment needed)
     if invoice and needs_payment:
         await ensure_feature_enabled("razorpay", current_user, session)
-        razorpay_order = create_razorpay_order(
+        razorpay_order = await asyncio.to_thread(
+            create_razorpay_order,
             amount_rupees=consultation_fee,
             receipt=str(invoice.id)[:40],
             notes={

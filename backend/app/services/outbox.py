@@ -29,6 +29,9 @@ class EventType:
     APPOINTMENT_CHECKED_IN = "appointment.checked_in"
     VISIT_CLOSED = "visit.closed"
     INVOICE_PAID = "invoice.paid"
+    NOTIFICATION_REQUESTED = "notification.requested"
+    NOTIFICATION_SMS_FALLBACK = "notification.sms_fallback"
+    NOTIFICATION_REPLY_RECEIVED = "notification.reply_received"
 
 
 _SENSITIVE_KEY = re.compile(

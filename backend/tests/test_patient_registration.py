@@ -41,13 +41,16 @@ from app.schemas.patient import PatientCreate, PatientUpdate
 
 CURRENT_USER = {"sub": str(uuid.uuid4()), "tenant_schema": "test_tenant", "role": "receptionist"}
 
-_TABLES = [Patient.__table__, AuditLog.__table__]
+from app.models.tenant.notification import Notification  # noqa: E402
+from app.models.tenant.outbox_event import OutboxEvent  # noqa: E402
+
+# A-05: registration queues the welcome notification (notifications + outbox_events)
+_TABLES = [Patient.__table__, AuditLog.__table__, Notification.__table__, OutboxEvent.__table__]
 
 
 @pytest_asyncio.fixture
 async def session(monkeypatch):
     # Avoid real SMS/WhatsApp calls during registration.
-    monkeypatch.setattr("app.api.v1.patients.send_patient_welcome", lambda **kwargs: None)
 
     engine = create_async_engine(
         "sqlite+aiosqlite:///:memory:",

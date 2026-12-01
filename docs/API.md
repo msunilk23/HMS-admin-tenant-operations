@@ -40,9 +40,44 @@ Hospital administrators manage provider connections through `/api/v1/integration
 - `PUT /api/v1/integrations/communication-routes/{channel}` selects an enabled communication connection for one channel. The provider connection must belong to the authenticated tenant and support that channel.
 - `DELETE /api/v1/integrations/communication-routes/{channel}` clears the channel selection.
 
-MSG91 is currently configurable for SMS. Twilio remains available for SMS and WhatsApp. These settings do not retarget existing transactional notification call sites. The MSG91 adapter resolves its credentials through the tenant's selected SMS connection; activation and password-reset flows will be added in later phases.
+MSG91 is configurable for SMS and WhatsApp (A-05). Its connection takes an optional public field `whatsapp_integrated_number` (needed for the `WHATSAPP` route) and an optional secret `webhook_secret` (needed for the MSG91 webhook). Patient messages (appointment confirmation, welcome, prescription ready) are sent by the worker through MSG91 templates; Twilio is used only for staff credential messages.
 
 The backend MSG91 adapter implements OTP send/verify/retry and SMS Flow requests with the tenant's selected SMS connection. Activation and password-reset endpoints are not part of this provider phase. See the [MSG91 SMS manual test procedure](./MSG91_SMS_MANUAL_TEST.md) for controlled development testing.
+
+## Patient Notifications (A-05)
+
+Patient messages are never sent from a request. Booking, registration and pharmacy payment call
+`send_notification()`, which records a `notifications` row (`queued`) and an outbox event in the same
+transaction; the worker sends it via MSG91 — WhatsApp first, SMS if WhatsApp fails or is undelivered after
+`WHATSAPP_FALLBACK_DELAY_SECONDS`. Statuses: see `docs/STATE_DIAGRAMS.md`.
+
+Template registry (hospital_admin only; tenant from the JWT):
+
+- `GET /api/v1/notification-templates` lists templates.
+- `POST /api/v1/notification-templates` creates one: `template_key` (e.g. `appt_confirmed`, `patient_welcome`,
+  `prescription_ready`), `channel` (`whatsapp` | `sms`), `language` (default `en`), `msg91_template_id` (SMS flow
+  ID, required for `sms`), `whatsapp_template_name` (required for `whatsapp`), ordered `variables`, up to 3
+  quick-reply `buttons` (WhatsApp only), `has_document` (WhatsApp document header), `is_active`.
+  `409` if the key/channel/language already exists; `422` on invalid combinations.
+- `PATCH /api/v1/notification-templates/{id}` updates fields (re-validated as a whole). Deactivate with
+  `is_active=false`; templates are not deleted. Create and update are audited.
+
+Variables used by the built-in call sites (the registry entry must list the names it uses, in template order):
+
+| template_key | variables available |
+| --- | --- |
+| `appt_confirmed` | `patient_name`, `hospital_name`, `appointment_date`, `appointment_time`, `doctor_name` |
+| `patient_welcome` | `patient_name`, `hospital_name`, `uhid` |
+| `prescription_ready` | `patient_name`, `hospital_name`, `doctor_name`, `document_link` |
+
+`document_link` is filled at send time with a signed link to the in-house prescription PDF (built from the OPD
+snapshot). SMS templates receive the values as `var1..varN` in the listed order.
+
+Public document link (no login; rate limited per IP, `PUBLIC_DOCUMENT_RATE_LIMIT_PER_MINUTE`):
+
+- `GET /api/public/v1/documents/{token}` returns the PDF (`application/pdf`, `Cache-Control: no-store`). The token
+  is signed with a key used only for document links and expires after `DOCUMENT_LINK_TTL_HOURS`; the tenant comes
+  from the token. Invalid, expired or unknown links return `404`; too many requests return `429`.
 
 ## TAT
 
@@ -55,6 +90,16 @@ The backend MSG91 adapter implements OTP send/verify/retry and SMS Flow requests
 Queue priorities are `normal`, `senior_citizen`, `pregnant`, `disabled`, `urgent`, and `emergency`. Non-normal assignments should include `priority_reason`; the API persists the assigning user and timestamp and records priority changes in the tenant audit log.
 
 ## Webhooks and WebSockets
+
+### MSG91 delivery reports and replies (A-05)
+
+`POST /api/v1/integrations/webhooks/msg91/{endpoint_id}` — configure this URL in MSG91 with the header
+`X-HMS-Webhook-Secret: <webhook_secret of the connection>`. The tenant comes from `endpoint_id` (the connection's
+endpoint ID); a missing or wrong secret returns `401`, an unknown endpoint `404`, a non-JSON body `400`. The body is
+one report object or a list. Delivery reports update `notifications` (forward only: sent → delivered → read;
+`failed` only from `sent`). A WhatsApp quick-reply tap carries the payload `hms:<notification_id>:<button>` and
+emits the outbox event `notification.reply_received` (IDs and the button code only). Returns
+`{"status": "ok", "processed": n}`.
 
 ### PF-1 compatibility
 

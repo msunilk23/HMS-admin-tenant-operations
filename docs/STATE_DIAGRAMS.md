@@ -89,3 +89,28 @@ Aadhaar and UHID are rejected by `emit_event()`):
 | `invoice.paid` | invoice | an invoice becomes fully `paid` by a payment (desk payment, Razorpay webhook or sync, pharmacy cash or Razorpay verify). Not emitted for ₹0 fee-waived invoices created already `paid`. |
 
 The existing WebSocket broadcasts are unchanged; they remain best-effort UI notifications, not the system of record.
+
+---
+
+## Patient notification state (A-05)
+
+`notifications.status` (one row per patient message; `channel` is the channel of the latest send):
+
+```mermaid
+stateDiagram-v2
+    [*] --> queued: send_notification() + COMMIT
+    queued --> sent: worker sends on WhatsApp, or on SMS (WhatsApp failed / not configured)
+    queued --> failed: no channel could send (no template, no phone, provider error)
+    sent --> delivered: MSG91 delivery report
+    delivered --> read: MSG91 read report
+    sent --> read: MSG91 read report
+    sent --> failed: MSG91 failure report
+    sent --> sent: WhatsApp undelivered at fallback_due_at → SMS sent once
+    failed --> sent: WhatsApp failure report → SMS sent once
+```
+
+Rules: each channel is attempted at most once per notification (`whatsapp_attempted_at` / `sms_attempted_at` are
+committed before the provider call); the only retry is an SMS the provider rejected before accepting it (outbox
+backoff). A timeout is never retried. Reports never move a status backwards. Outbox events:
+`notification.requested`, `notification.sms_fallback`, `notification.reply_received`.
+

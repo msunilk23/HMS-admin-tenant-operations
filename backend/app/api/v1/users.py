@@ -2,6 +2,7 @@
 Users API — list, create, and manage tenant staff users (hospital_admin only).
 Doctors are excluded; use POST /doctors/onboard instead.
 """
+import asyncio
 import uuid as _uuid
 from datetime import datetime, timezone
 from typing import List, Optional
@@ -163,7 +164,8 @@ async def create_user(
     )
     await session.commit()
 
-    send_staff_credentials(
+    await asyncio.to_thread(
+        send_staff_credentials,
         to_phone=payload.phone,
         full_name=payload.full_name,
         username=username,
@@ -272,7 +274,8 @@ async def reset_user_password(
     )
     await session.commit()
 
-    send_staff_credentials(
+    await asyncio.to_thread(
+        send_staff_credentials,
         to_phone=user.phone,
         full_name=user.full_name,
         username=user.username,

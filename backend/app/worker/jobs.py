@@ -1,11 +1,26 @@
-"""Periodic jobs run by the worker (A-04)."""
+"""Periodic jobs run by the worker (A-04, A-05)."""
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Optional
+
 from app.services.routing_expiry_worker import EXPIRY_INTERVAL_SECONDS, expire_all_tenant_routes
 from app.worker.scheduler import PeriodicJob
 
+if TYPE_CHECKING:
+    from app.services.notification_delivery import NotificationDelivery
 
-def default_jobs() -> list[PeriodicJob]:
+NOTIFICATION_FALLBACK_INTERVAL_SECONDS = 60
+
+
+def default_jobs(delivery: Optional["NotificationDelivery"] = None) -> list[PeriodicJob]:
+    if delivery is None:
+        from app.services.notification_delivery import NotificationDelivery
+        delivery = NotificationDelivery()
     return [
         # PF-1 patient-route step expiry; previously a loop in the API lifespan.
         # expire_all_tenant_routes iterates the active tenants itself.
         PeriodicJob(name="routing_expiry", interval_seconds=EXPIRY_INTERVAL_SECONDS, func=expire_all_tenant_routes),
+        # A-05: SMS fallback for WhatsApp messages still undelivered after the delay.
+        PeriodicJob(name="notification_fallback", interval_seconds=NOTIFICATION_FALLBACK_INTERVAL_SECONDS,
+                    func=delivery.schedule_fallbacks, per_tenant=True),
     ]

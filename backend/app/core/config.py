@@ -35,6 +35,15 @@ class Settings(BaseSettings):
     OUTBOX_BACKOFF_BASE_SECONDS: float = 10.0
     OUTBOX_BACKOFF_MAX_SECONDS: float = 3600.0
 
+    # Patient notifications (A-05): WhatsApp first, SMS if WhatsApp fails or is
+    # still undelivered after this delay.
+    WHATSAPP_FALLBACK_DELAY_SECONDS: int = 900
+    # Signed patient document links: absolute base URL patients reach HMS on
+    # (e.g. https://hms.example.com) and how long a link stays valid.
+    PUBLIC_BASE_URL: str | None = None
+    DOCUMENT_LINK_TTL_HOURS: int = 168
+    PUBLIC_DOCUMENT_RATE_LIMIT_PER_MINUTE: int = 30
+
     # CORS
     ALLOWED_ORIGINS: List[str] = ["http://localhost:5173", "http://localhost:3000"]
 

@@ -24,7 +24,7 @@ def test_catalogue_contains_only_enabled_registered_providers_and_no_secret_valu
     assert all(field["write_only"] and "value" not in field for item in catalogue for field in item["secret_fields"])
     by_provider = {item["provider_code"]: item for item in catalogue}
     assert by_provider["twilio"]["supported_channels"] == ["SMS", "WHATSAPP"]
-    assert by_provider["msg91"]["supported_channels"] == ["SMS"]
+    assert by_provider["msg91"]["supported_channels"] == ["SMS", "WHATSAPP"]  # WhatsApp since A-05
     assert by_provider["msg91"]["secret_fields"][0]["field_code"] == "auth_key"
     assert all(field["field_code"] != "auth_key" for field in by_provider["msg91"]["public_fields"])
 
@@ -59,7 +59,7 @@ def test_valid_msg91_configuration_requires_templates_and_keeps_auth_key_secret(
         public_configuration={"otp_template_id": "otp-template", "sms_template_id": "sms-template"},
         secrets={"auth_key": "secret-auth-key"},
     )
-    assert config.supported_channels == ("SMS",)
+    assert config.supported_channels == ("SMS", "WHATSAPP")
 
 
 def test_msg91_configuration_rejects_missing_template_or_secret():

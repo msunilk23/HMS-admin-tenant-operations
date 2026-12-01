@@ -1,6 +1,7 @@
 """
 Billing API — invoice creation, line-item management, and payment processing.
 """
+import asyncio
 import json
 import logging
 import uuid
@@ -610,7 +611,7 @@ async def sync_razorpay_payment(
     if not invoice.razorpay_order_id:
         raise HTTPException(status_code=400, detail="No Razorpay order linked to this invoice")
 
-    payment = fetch_order_payments(invoice.razorpay_order_id)
+    payment = await asyncio.to_thread(fetch_order_payments, invoice.razorpay_order_id)
     if not payment:
         raise HTTPException(status_code=402, detail="No captured payment found on Razorpay for this order")
 
