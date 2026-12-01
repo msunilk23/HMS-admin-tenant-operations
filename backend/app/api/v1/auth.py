@@ -15,6 +15,9 @@ from app.schemas.auth import LoginRequest, TokenResponse, RefreshRequest, Change
 
 router = APIRouter()
 
+# Roles that never receive staff tokens (A-08); see app.api.field.v1.
+CLIENT_ONLY_ROLES = frozenset({"field_staff", "patient"})
+
 
 def _refresh_token_claims(extra_claims: dict) -> dict:
     """
@@ -76,6 +79,10 @@ async def login(payload: LoginRequest, session: AsyncSession = Depends(get_sessi
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email/username or password",
         )
+    if user.role in CLIENT_ONLY_ROLES:
+        # A-08: field staff sign in on the field app (/api/field/v1) and never get a staff token.
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                            detail="This account signs in on the field app")
 
     # super_admin is a platform operator — not bound to any hospital tenant.
     if user.role == "super_admin":
@@ -154,7 +161,7 @@ async def refresh(payload: RefreshRequest, session: AsyncSession = Depends(get_s
         select(User).where(User.id == token_data["sub"], User.is_active == True)  # noqa: E712
     )
     user = result.scalar_one_or_none()
-    if not user:
+    if not user or user.role in CLIENT_ONLY_ROLES:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User not found")
     token_iat = token_data.get("iat")
     if token_data.get("session_version", 0) != user.session_version:

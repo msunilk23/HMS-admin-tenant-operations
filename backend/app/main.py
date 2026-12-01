@@ -14,6 +14,7 @@ from app.websocket.manager import ws_manager
 from app.websocket.redis_bridge import start_redis_subscriber, stop_redis_subscriber
 from app.api.v1.router import api_router
 from app.api.public.v1.router import public_router
+from app.api.field.v1.router import field_router
 
 logger = logging.getLogger(__name__)
 
@@ -64,6 +65,7 @@ app.add_middleware(AuditLogMiddleware)
 # API routes
 app.include_router(api_router, prefix="/api/v1")
 app.include_router(public_router, prefix="/api/public/v1")
+app.include_router(field_router, prefix="/api/field/v1")   # A-08: field-staff tokens only
 
 # WebSocket endpoint
 from app.websocket.router import ws_router  # noqa: E402

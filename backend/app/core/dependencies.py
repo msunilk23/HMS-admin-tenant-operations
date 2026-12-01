@@ -39,6 +39,8 @@ async def get_current_user(
         user_id: str = payload.get("sub")
         if user_id is None or payload.get("type") != "access":
             raise credentials_exception
+        if payload.get("role") in ("field_staff", "patient"):
+            raise credentials_exception        # A-08: never valid on staff routes
 
         token_iat = payload.get("iat")
         user = await session.get(User, user_id)

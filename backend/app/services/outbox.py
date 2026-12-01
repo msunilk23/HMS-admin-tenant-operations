@@ -32,6 +32,7 @@ class EventType:
     NOTIFICATION_REQUESTED = "notification.requested"
     NOTIFICATION_SMS_FALLBACK = "notification.sms_fallback"
     NOTIFICATION_REPLY_RECEIVED = "notification.reply_received"
+    PATIENT_OTP_REQUESTED = "patient.otp_requested"      # A-08; payload: challenge_id only
 
 
 _SENSITIVE_KEY = re.compile(

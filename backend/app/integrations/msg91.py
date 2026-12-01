@@ -73,7 +73,12 @@ class MSG91Provider:
         to: str,
         otp_length: int = 6,
         expiry_minutes: int | None = None,
+        otp: str | None = None,
     ) -> dict[str, Any]:
+        """Send an OTP. With ``otp`` MSG91 delivers that code (HMS generates and verifies it, A-08);
+        without it MSG91 generates one."""
+        if otp is not None and not (otp.isdigit() and 4 <= len(otp) <= 10):
+            raise ValueError("MSG91 OTP must be 4 to 10 digits")
         if not 4 <= otp_length <= 10:
             raise ValueError("MSG91 OTP length must be between 4 and 10")
         if expiry_minutes is not None and expiry_minutes <= 0:
@@ -85,6 +90,9 @@ class MSG91Provider:
         }
         if expiry_minutes is not None:
             params["otp_expiry"] = expiry_minutes
+        if otp is not None:
+            params["otp"] = otp
+            params["otp_length"] = len(otp)
         result = await self._request("POST", "/otp", params=params)
         self._raise_provider_error(result)
         return self._safe_result(result)

@@ -20,6 +20,12 @@ Security model (authoritative — do not weaken):
     super_admin is additionally denied by `require_tenant_user`.
   - Public routes (health, login, refresh, docs, approved webhooks) are
     explicitly allow-listed and never touch tenant context.
+  - Route groups only accept their own kind of bearer token (A-08):
+      /api/v1/*         staff tokens         (patient/field tokens → 403)
+      /api/public/v1/*  patient tokens       (staff/field tokens → 403); tenant from the URL slug
+      /api/field/v1/*   field-staff tokens   (staff/patient tokens → 403); tenant from the token
+    Patient and field tokens are signed with their own derived keys
+    (app.core.client_tokens), so they cannot verify as staff tokens anywhere.
 """
 
 from starlette.middleware.base import BaseHTTPMiddleware
@@ -27,7 +33,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
 from app.db.engine import tenant_schema_var
-from app.core.security import decode_token
+from app.core.client_tokens import FIELD, PATIENT, STAFF, classify_token
 from app.core.redis_client import get_cached_tenant_status, set_cached_tenant_status
 
 import logging
@@ -45,6 +51,21 @@ _PUBLIC_PATHS = {
     "/api/v1/billing/razorpay/webhook",  # Razorpay webhook — no JWT, tenant in payload
     "/api/v1/integrations/webhooks/razorpay/",  # Opaque tenant integration webhook endpoint
 }
+
+
+_GROUPS = (("/api/public/v1/", PATIENT), ("/api/field/v1/", FIELD), ("/api/v1/", STAFF))
+
+
+def _accepted_kind(path: str) -> str | None:
+    """Token kind a route group accepts; None outside the API groups."""
+    for prefix, kind in _GROUPS:
+        if path.startswith(prefix):
+            return kind
+    return None
+
+
+def _forbidden_token() -> JSONResponse:
+    return JSONResponse(status_code=403, content={"detail": "This token cannot be used on these routes."})
 
 
 def _is_valid_schema_name(schema: str) -> bool:
@@ -126,10 +147,21 @@ class TenantMiddleware(BaseHTTPMiddleware):
             finally:
                 tenant_schema_var.reset(token_ctx)
 
-        try:
-            payload = decode_token(auth_header[7:])
-        except Exception:
+        classified = classify_token(auth_header[7:])
+        if classified is None:
             # Invalid/expired token — let the route's auth dependency return 401.
+            token_ctx = tenant_schema_var.set("public")
+            try:
+                return await call_next(request)
+            finally:
+                tenant_schema_var.reset(token_ctx)
+        kind, payload = classified
+        accepted = _accepted_kind(request.url.path)
+        if accepted is not None and kind != accepted:
+            return _forbidden_token()
+        if kind == PATIENT or (kind == FIELD and accepted is None):
+            # Public routes resolve the tenant from the slug and check the patient token there;
+            # outside the API groups client tokens carry no tenant context.
             token_ctx = tenant_schema_var.set("public")
             try:
                 return await call_next(request)

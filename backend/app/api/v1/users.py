@@ -23,7 +23,8 @@ from app.services.audit_service import record_audit
 router = APIRouter()
 
 # Roles that hospital_admin can create/manage (doctors go via /doctors/onboard)
-MANAGEABLE_ROLES = {"receptionist", "nurse", "billing_officer", "hospital_admin", "lab_technician", "pharmacist", "store_manager"}
+MANAGEABLE_ROLES = {"receptionist", "nurse", "billing_officer", "hospital_admin", "lab_technician", "pharmacist", "store_manager",
+                    "field_staff"}   # A-08: field staff sign in only on /api/field/v1
 
 
 class UserCreate(BaseModel):
@@ -286,3 +287,45 @@ async def reset_user_password(
     )
 
     return {"detail": "Password reset. New credentials sent via SMS.", "phone": user.phone}
+
+
+@router.post("/{user_id}/field-device/release", response_model=dict)
+async def release_field_device(
+    user_id: _uuid.UUID,
+    session: AsyncSession = Depends(get_session),
+    current_user: dict = Depends(require_role("hospital_admin")),
+):
+    """A-08: release a field-staff user's registered device so they can sign in on a new one.
+
+    Ends the user's current field sessions. The next successful login registers its device.
+    """
+    from app.services.field_auth import FIELD_ROLE, release_device
+
+    tenant = (await session.execute(
+        select(Tenant).where(Tenant.schema_name == current_user.get("tenant_schema", ""))
+    )).scalar_one_or_none()
+    if not tenant:
+        raise HTTPException(status_code=400, detail="Tenant not found")
+    user = (await session.execute(
+        select(User).where(User.id == user_id, User.tenant_id == tenant.id)
+    )).scalar_one_or_none()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    if user.role != FIELD_ROLE:
+        raise HTTPException(status_code=400, detail="Only field-staff users have a registered device")
+    actor = None
+    try:
+        actor = _uuid.UUID(str(current_user.get("sub")))
+    except (TypeError, ValueError):
+        pass
+    released = await release_device(session, user, actor)
+    record_audit(
+        session,
+        current_user=current_user,
+        action="RELEASE_FIELD_DEVICE",
+        resource_type="user",
+        resource_id=user.id,
+        new_value={"device_released": released},
+    )
+    await session.commit()
+    return {"detail": "Device released" if released else "No device was registered", "released": released}
