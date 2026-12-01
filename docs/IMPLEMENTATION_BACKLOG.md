@@ -190,7 +190,7 @@ databases. Remove the DDL from `init_db()` and delete `ensure_schema.py` from th
 18. Lab reports still upload to Cloudinary (`api/v1/lab.py`, now off the event loop). → Move to in-house storage
     + signed links like prescriptions when lab is next touched (decision 1 Dec: keep documents in-house).
 
-### [ ] A-05a Document exposure, log hygiene and schema guard — week 1 — follow-up to A-05 (risks 4, 5, 9)
+### [x] A-05a Document exposure, log hygiene and schema guard — week 1 — follow-up to A-05 (risks 4, 5, 9)
 **Goal:** Close the patient-document exposure found in A-05 and stop model/migration drift from recurring.
 **Scope:**
 - `/uploads` static mount serves only an allow-list of public subdirectories (`tenant-logos`); everything else —
