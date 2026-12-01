@@ -244,7 +244,7 @@ of expired holds in A-11. (2) `disruption_id` has no FK until `schedule_disrupti
 from before A-07 have no history rows. (4) No endpoint sets `confirmed`, `completed` or `no_show` yet. (5) Booking
 still also takes an in-process `asyncio.Lock` besides the PostgreSQL row lock → remove when booking is next touched.
 
-### [ ] A-08 Public and field API foundation — week 2 — depends A-05
+### [x] A-08 Public and field API foundation — week 2 — depends A-05
 **Scope:**
 - Router groups `/api/public/v1/{tenant_slug}/...` and `/api/field/v1/...`; tenant resolved from slug
   (public) or token (field); add `slug` to tenants.
@@ -256,6 +256,15 @@ still also takes an in-process `asyncio.Lock` besides the PostgreSQL row lock �
 - Middleware: patient/field tokens are rejected on `/api/v1/*`; staff tokens rejected on public routes.
 **Acceptance criteria:** tests for OTP flow (mocked MSG91), rate-limit lockout, cross-route token rejection,
 tenant slug isolation.
+**Done (#26):** migration 0102. Decisions: HMS generates the OTP (HMAC stored), the worker sends it through the
+tenant's MSG91 OTP template via the outbox, verification is local (no MSG91 call from a handler); OTP send/verify and
+field login limits **fail closed** (503 without Redis; settles A-05 risk 7), the general public per-IP limit fails
+open; Indian 10-digit mobiles only; patient/field tokens use their own derived signing keys; slug back-filled from
+the schema name, nullable (no slug = not reachable publicly).
+**Follow-ups:** (1) MSG91 webhook rate limit (A-05 risk 8) not added. (2) Show/edit `slug` in super-admin tenant
+APIs and UI. (3) No field-staff logout endpoint (device release / password change end sessions). (4) OTP is sent on
+the worker's next poll (default 2 s) and only if the tenant's MSG91 SMS route + OTP template are configured →
+go-live runbook. (5) `test_pf1_migration_contract` leaves the public schema at 0093 for later tests (test hygiene).
 
 ## Track A — Appointments (weeks 3–4)
 
