@@ -27,6 +27,7 @@ from app.api.v1.queue import issue_token
 from app.db.base import Base
 from app.models.tenant.outbox_event import OutboxEvent
 from app.models.tenant.appointment import Appointment
+from app.models.tenant.facility import Facility
 from app.models.tenant.audit_log import AuditLog
 from app.models.tenant.doctor import Doctor
 from app.models.tenant.invoice import Invoice
@@ -39,10 +40,13 @@ from app.schemas.queue import QueueTokenCreate
 
 CURRENT_USER = {"sub": str(uuid.uuid4()), "tenant_schema": "test_tenant", "role": "receptionist"}
 
+_FACILITY_ID = uuid.uuid4()
+
 _TABLES = [
     OutboxEvent.__table__,  # A-03: emit_event() writes here in the same transaction
     Patient.__table__,
     Doctor.__table__,
+    Facility.__table__,  # A-06: schedules/appointments reference facilities
     Appointment.__table__,
     Visit.__table__,
     QueueToken.__table__,
@@ -61,6 +65,8 @@ async def session():
     )
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all, tables=_TABLES)
+        await conn.execute(Facility.__table__.insert().values(  # A-06: default facility
+            id=_FACILITY_ID, code="MAIN", name="Main", timezone="Asia/Kolkata", is_active=True, is_default=True))
     maker = async_sessionmaker(bind=engine, expire_on_commit=False, class_=AsyncSession)
     async with maker() as s:
         yield s
@@ -123,6 +129,7 @@ async def test_appointment_checkin_lands_visit_at_waiting_for_nurse(session):
     now = datetime.now(timezone.utc)
     appt = Appointment(
         id=uuid.uuid4(),
+        facility_id=_FACILITY_ID,
         patient_id=patient.id,
         uhid=patient.uhid,
         doctor_id=doctor.id,

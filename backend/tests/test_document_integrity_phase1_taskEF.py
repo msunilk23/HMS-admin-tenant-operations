@@ -60,6 +60,7 @@ def monkeypatch_module():
 async def _provision_schema(engine, schema: str):
     from app.db.base import Base
     from app.models.tenant.appointment import Appointment
+    from app.models.tenant.facility import Facility
     from app.models.tenant.audit_log import AuditLog
     from app.models.tenant.consultation import Consultation
     from app.models.tenant.department import Department
@@ -81,6 +82,7 @@ async def _provision_schema(engine, schema: str):
     from app.models.tenant.visit import Visit
 
     tables = [
+        Facility.__table__,  # A-06: schedules/appointments reference facilities
         Department.__table__, Doctor.__table__, Appointment.__table__,
         Patient.__table__, Visit.__table__, Consultation.__table__, MedicineMaster.__table__,
         GenericMedicine.__table__, DosageForm.__table__, Route.__table__, Manufacturer.__table__, MedicineProduct.__table__, LabOrder.__table__, Invoice.__table__,

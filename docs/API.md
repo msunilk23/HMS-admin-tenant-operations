@@ -46,6 +46,30 @@ MSG91 is configurable for SMS and WhatsApp (A-05). Its connection takes an optio
 
 The backend MSG91 adapter implements OTP send/verify/retry and SMS Flow requests with the tenant's selected SMS connection. Activation and password-reset endpoints are not part of this provider phase. See the [MSG91 SMS manual test procedure](./MSG91_SMS_MANUAL_TEST.md) for controlled development testing.
 
+## Facilities (A-06)
+
+A facility is a site of the hospital tenant. Every `facility_id` column in the tenant schema references
+`facilities`; exactly one active facility is the default (code `MAIN`; for existing tenants its id is the tenant id).
+
+- `GET /api/v1/facilities?include_inactive=false` — any tenant staff role; default facility first.
+- `POST /api/v1/facilities` — hospital_admin: `code` (`A-Z0-9_-`, unique, 409 on duplicate), `name`, optional
+  `address`, `timezone` (IANA name, default `Asia/Kolkata`), `is_default`. Audited.
+- `PATCH /api/v1/facilities/{id}` — hospital_admin: `name`, `address`, `timezone`, `is_active`, `is_default`.
+  Setting `is_default=true` moves the default; the default facility cannot be deactivated or un-defaulted (409).
+  Facilities are never deleted. Audited.
+
+Facility on scheduling:
+
+- Doctor schedules carry `facility_id` (create/update accept it; omitted = default facility; unknown or inactive
+  = 422). Doctor onboarding schedules follow the same rule.
+- `GET /api/v1/appointments/slots?doctor_id=&date=&facility_id=` and
+  `GET /api/v1/doctor-schedules/{doctor_id}/availability?from_date=&to_date=&facility_id=` return only sessions at
+  that facility when `facility_id` is given; each slot includes `facility_id`. Booked counts are per doctor and slot
+  across facilities.
+- A booked appointment takes the facility of the schedule session it was booked into (`facility_id` in
+  `AppointmentRead`).
+- Pharmacy location setup uses the default facility when the tenant has no pharmacy locations yet.
+
 ## Patient Notifications (A-05)
 
 Patient messages are never sent from a request. Booking, registration and pharmacy payment call

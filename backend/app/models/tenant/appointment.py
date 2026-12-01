@@ -23,3 +23,4 @@ class Appointment(Base, TimestampMixin):
     notes: Mapped[Optional[str]] = mapped_column(Text)
     booked_by_user_id: Mapped[Optional[uuid.UUID]] = mapped_column()  # receptionist or patient self
     department_id: Mapped[Optional[uuid.UUID]] = mapped_column(ForeignKey("departments.id"), nullable=True, index=True)
+    facility_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("facilities.id"), nullable=False, index=True)

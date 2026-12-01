@@ -35,8 +35,12 @@ async def tenant_timezone(session: AsyncSession, tenant_schema: str | None) -> t
         return "Asia/Kolkata", ZoneInfo("Asia/Kolkata")
 
 
-async def active_schedules(session: AsyncSession, doctor_id: uuid.UUID, target_date: date):
-    return (await session.execute(select(DoctorSchedule).where(
+async def active_schedules(session: AsyncSession, doctor_id: uuid.UUID, target_date: date,
+                           facility_id: uuid.UUID | None = None):
+    query = select(DoctorSchedule)
+    if facility_id is not None:
+        query = query.where(DoctorSchedule.facility_id == facility_id)
+    return (await session.execute(query.where(
         DoctorSchedule.doctor_id == doctor_id,
         DoctorSchedule.is_active == True,  # noqa: E712
         DoctorSchedule.weekday == target_date.weekday(),
@@ -52,9 +56,14 @@ async def available_slots(
     *,
     tenant_schema: str | None = None,
     include_unavailable: bool = True,
+    facility_id: uuid.UUID | None = None,
 ) -> tuple[str, list[DoctorAvailableSlot]]:
+    """Slots for ``doctor_id`` on ``target_date``; only schedules at ``facility_id`` when given.
+
+    Booked counts are per doctor and slot across facilities (a doctor is in one place at a time).
+    """
     timezone_name, local_tz = await tenant_timezone(session, tenant_schema)
-    schedules = await active_schedules(session, doctor_id, target_date)
+    schedules = await active_schedules(session, doctor_id, target_date, facility_id)
     if not schedules:
         return timezone_name, []
 
@@ -94,6 +103,7 @@ async def available_slots(
                     room=schedule.room,
                     appointment_type=schedule.appointment_type,
                     blocked_reason=(blocked.reason or blocked.exception_type) if blocked else ("past" if slot_time <= now else None),
+                    facility_id=schedule.facility_id,
                 ))
             local_slot += timedelta(minutes=schedule.slot_duration_minutes)
     unique = {slot.slot_time: slot for slot in result}

@@ -13,6 +13,7 @@ class _StrictModel(BaseModel):
 class DoctorScheduleCreate(_StrictModel):
     doctor_id: uuid.UUID | None = None
     department_id: uuid.UUID | None = None
+    facility_id: uuid.UUID | None = None   # defaults to the tenant's default facility (A-06)
     weekday: int = Field(ge=0, le=6)
     start_time: time
     end_time: time
@@ -38,6 +39,7 @@ class DoctorScheduleCreate(_StrictModel):
 
 class DoctorScheduleUpdate(_StrictModel):
     department_id: uuid.UUID | None = None
+    facility_id: uuid.UUID | None = None
     weekday: int | None = Field(None, ge=0, le=6)
     start_time: time | None = None
     end_time: time | None = None
@@ -55,6 +57,7 @@ class DoctorScheduleRead(_StrictModel):
     id: uuid.UUID
     doctor_id: uuid.UUID
     department_id: uuid.UUID | None
+    facility_id: uuid.UUID
     weekday: int
     start_time: time
     end_time: time
@@ -116,6 +119,7 @@ class DoctorAvailableSlot(_StrictModel):
     room: str | None
     appointment_type: str | None
     blocked_reason: str | None = None
+    facility_id: uuid.UUID | None = None
 
 
 DoctorAvailabilityDay.model_rebuild()

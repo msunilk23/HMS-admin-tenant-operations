@@ -50,6 +50,7 @@ from app.models.tenant.p31_p34 import (
 from app.models.tenant.kiosk_device import KioskDevice
 from app.models.tenant.outbox_event import OutboxEvent
 from app.models.tenant.notification import Notification, NotificationTemplate
+from app.models.tenant.facility import Facility
 
 __all__ = [
     "Department",
@@ -135,4 +136,5 @@ __all__ = [
     "OutboxEvent",
     "Notification",
     "NotificationTemplate",
+    "Facility",
 ]

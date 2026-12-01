@@ -323,7 +323,8 @@ async def _seed(schema: str, capacity: int = 1):
                     consultation_fee=0)
     schedule = DoctorSchedule(id=uuid.uuid4(), doctor_id=doctor.id, weekday=day.weekday(), start_time=time(9, 0),
                               end_time=time(12, 0), slot_duration_minutes=60, capacity=capacity,
-                              effective_from=day, effective_to=day, is_active=True)
+                              effective_from=day, effective_to=day, is_active=True,
+                              facility_id=await _default_facility_async(schema))
     engine = _engine(schema)
     async with async_sessionmaker(engine, expire_on_commit=False)() as s:
         s.add_all([patient, doctor])
@@ -334,9 +335,15 @@ async def _seed(schema: str, capacity: int = 1):
     return patient, doctor, day
 
 
+async def _default_facility_async(schema: str) -> uuid.UUID:
+    """The tenant's default facility (A-06: facility_id columns reference facilities)."""
+    rows = await _fetch(schema, "SELECT id FROM facilities WHERE is_default")
+    return rows[0]["id"]
+
+
 def _user(schema: str) -> dict:
     return {"sub": str(uuid.uuid4()), "role": "receptionist", "tenant_schema": schema,
-            "facility_id": str(uuid.uuid4())}
+            "facility_id": str(_run(_default_facility_async(schema)))}
 
 
 async def _call(schema: str, fn, *args, fail_commit: bool = False, **kwargs):

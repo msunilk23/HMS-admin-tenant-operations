@@ -24,6 +24,7 @@ from app.db.base import Base
 from app.models.tenant.outbox_event import OutboxEvent
 from app.models.tenant.notification import Notification
 from app.models.tenant.appointment import Appointment
+from app.models.tenant.facility import Facility
 from app.models.tenant.doctor import Doctor
 from app.models.tenant.doctor_schedule import DoctorSchedule
 from app.models.tenant.doctor_schedule_exception import DoctorScheduleException
@@ -31,11 +32,14 @@ from app.models.tenant.patient import Patient
 from app.schemas.appointment import AppointmentCreate
 
 
+_FACILITY_ID = uuid.uuid4()
+
 _TABLES = [
     OutboxEvent.__table__,  # A-03: emit_event() writes here in the same transaction
     Notification.__table__,  # A-05: booking queues the confirmation
     Patient.__table__,
     Doctor.__table__,
+    Facility.__table__,  # A-06: schedules/appointments reference facilities
     DoctorSchedule.__table__,
     DoctorScheduleException.__table__,
     Appointment.__table__,
@@ -63,6 +67,8 @@ async def session():
     )
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all, tables=_TABLES)
+        await conn.execute(Facility.__table__.insert().values(  # A-06: default facility
+            id=_FACILITY_ID, code="MAIN", name="Main", timezone="Asia/Kolkata", is_active=True, is_default=True))
     maker = async_sessionmaker(bind=engine, expire_on_commit=False, class_=AsyncSession)
     async with maker() as s:
         yield s
@@ -107,6 +113,7 @@ async def test_slots_follow_doctor_schedule_capacity_and_booking(session):
     target_date = _future_weekday(_MONDAY)
     schedule = DoctorSchedule(
         id=uuid.uuid4(),
+        facility_id=_FACILITY_ID,
         doctor_id=doctor.id,
         department_id=uuid.uuid4(),
         weekday=target_date.weekday(),
@@ -121,6 +128,7 @@ async def test_slots_follow_doctor_schedule_capacity_and_booking(session):
     appointment_time = _ist_slot(target_date, 9, 30)
     appt = Appointment(
         id=uuid.uuid4(),
+        facility_id=_FACILITY_ID,
         patient_id=patient.id,
         uhid=patient.uhid,
         doctor_id=doctor.id,
@@ -154,6 +162,7 @@ async def test_book_appointment_rejects_over_capacity_slot(session):
     target_date = _future_weekday(_MONDAY)
     schedule = DoctorSchedule(
         id=uuid.uuid4(),
+        facility_id=_FACILITY_ID,
         doctor_id=doctor.id,
         department_id=uuid.uuid4(),
         weekday=target_date.weekday(),
@@ -171,6 +180,7 @@ async def test_book_appointment_rejects_over_capacity_slot(session):
 
     existing = Appointment(
         id=uuid.uuid4(),
+        facility_id=_FACILITY_ID,
         patient_id=patient.id,
         uhid=patient.uhid,
         doctor_id=doctor.id,
@@ -205,6 +215,7 @@ async def test_multi_capacity_slot_allows_up_to_configured_limit(session):
     target_date = _future_weekday(_MONDAY)
     schedule = DoctorSchedule(
         id=uuid.uuid4(),
+        facility_id=_FACILITY_ID,
         doctor_id=doctor.id,
         department_id=uuid.uuid4(),
         weekday=target_date.weekday(),
@@ -222,6 +233,7 @@ async def test_multi_capacity_slot_allows_up_to_configured_limit(session):
         session.add(
             Appointment(
                 id=uuid.uuid4(),
+                facility_id=_FACILITY_ID,
                 patient_id=patient.id,
                 uhid=patient.uhid,
                 doctor_id=doctor.id,
@@ -253,6 +265,7 @@ async def test_cancelled_appointments_release_capacity(session):
     target_date = _future_weekday(_MONDAY)
     schedule = DoctorSchedule(
         id=uuid.uuid4(),
+        facility_id=_FACILITY_ID,
         doctor_id=doctor.id,
         department_id=uuid.uuid4(),
         weekday=target_date.weekday(),
@@ -267,6 +280,7 @@ async def test_cancelled_appointments_release_capacity(session):
     slot_time = _ist_slot(target_date, 9)
     appt = Appointment(
         id=uuid.uuid4(),
+        facility_id=_FACILITY_ID,
         patient_id=patient.id,
         uhid=patient.uhid,
         doctor_id=doctor.id,
@@ -298,6 +312,7 @@ async def test_last_capacity_booking_is_concurrency_safe(session):
     target_date = _future_weekday(_MONDAY)
     schedule = DoctorSchedule(
         id=uuid.uuid4(),
+        facility_id=_FACILITY_ID,
         doctor_id=doctor.id,
         department_id=uuid.uuid4(),
         weekday=target_date.weekday(),
@@ -354,6 +369,7 @@ async def test_historical_slots_remain_unavailable(session):
     target_date = datetime.now(_IST).date() - timedelta(days=1)
     schedule = DoctorSchedule(
         id=uuid.uuid4(),
+        facility_id=_FACILITY_ID,
         doctor_id=doctor.id,
         department_id=uuid.uuid4(),
         weekday=target_date.weekday(),

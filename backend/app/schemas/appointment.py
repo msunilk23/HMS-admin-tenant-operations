@@ -37,6 +37,7 @@ class AppointmentRead(BaseModel):
     type: str
     notes: Optional[str] = None
     booked_by_user_id: Optional[uuid.UUID] = None
+    facility_id: Optional[uuid.UUID] = None
     created_at: datetime
     # Enriched fields populated by the API layer
     patient_name: Optional[str] = None
@@ -69,3 +70,4 @@ class SlotInfo(BaseModel):
     room: Optional[str] = None
     appointment_type: Optional[str] = None
     blocked_reason: Optional[str] = None
+    facility_id: Optional[uuid.UUID] = None
