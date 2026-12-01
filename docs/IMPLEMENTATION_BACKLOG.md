@@ -74,7 +74,7 @@ databases. Remove the DDL from `init_db()` and delete `ensure_schema.py` from th
 - Existing staging database upgrades without error.
 - CI "all tenant schemas at sole head" check still passes.
 
-### [ ] A-03 Transactional outbox — week 1
+### [x] A-03 Transactional outbox — week 1
 **Goal:** Every business event is recorded durably in the same transaction as the change.
 **Scope:**
 - Tenant table `outbox_events`: id, event_type, aggregate_type, aggregate_id, payload (JSONB),
