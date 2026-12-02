@@ -29,6 +29,7 @@ from app.schemas.appointment import (
     AppointmentCancel,
     AppointmentCreate,
     AppointmentNoShow,
+    AppointmentNoShowRevert,
     AppointmentRead,
     AppointmentReschedule,
     AppointmentStatusHistoryRead,
@@ -40,6 +41,7 @@ from app.core.razorpay_service import create_razorpay_order
 from app.services.token_allocation import TokenAllocationConflict, allocate_and_create_token
 from app.services.visit_workflow import VisitTransitionSource, VisitWorkflowService
 from app.services.appointment_status import actor_id, can_transition, set_status
+from app.services.audit_service import record_audit
 from app.services.doctor_availability_service import available_slots, tenant_timezone, validate_slot
 from app.services.notifications import TemplateKey, hospital_context, send_notification
 from app.services.outbox import EventType, appointment_payload, emit_event
@@ -439,6 +441,46 @@ async def no_show_appointment(
     tenant = current_user.get("tenant_schema", "public")
     await ws_manager.broadcast(tenant, "appointment:update", {
         "event": "appointment_no_show",
+        "appointment_id": str(appt.id),
+    })
+    return await _enrich(appt, session)
+
+
+# ── Undo a wrong no-show (A-10a) ──────────────────────────────────────────────
+
+@router.post("/{appt_id}/revert-no-show", response_model=AppointmentRead)
+async def revert_no_show(
+    appt_id: uuid.UUID,
+    payload: AppointmentNoShowRevert,
+    session: AsyncSession = Depends(get_session),
+    current_user: dict = Depends(require_role("hospital_admin")),
+):
+    """Put a no-show back to ``scheduled`` on the slot's own (tenant-local) day, with a reason."""
+    appt = (await session.execute(
+        select(Appointment).where(Appointment.id == appt_id).with_for_update()
+    )).scalar_one_or_none()
+    if not appt:
+        raise HTTPException(status_code=404, detail="Appointment not found")
+    if appt.status != "no_show":
+        raise HTTPException(status_code=400, detail=f"Appointment status '{appt.status}' is not a no-show")
+    _, tenant_tz = await tenant_timezone(session, current_user.get("tenant_schema"))
+    if _normalize_utc(appt.slot_time).astimezone(tenant_tz).date() != datetime.now(tenant_tz).date():
+        raise HTTPException(status_code=400, detail="Only a no-show from today can be undone")
+    actor = actor_id(current_user)
+    set_status(session, appt, "scheduled", actor, payload.reason, correction=True)
+    emit_event(session, EventType.APPOINTMENT_NO_SHOW_REVERTED, ("appointment", appt.id), {
+        **appointment_payload(appt),
+        "previous_status": "no_show",
+    })
+    record_audit(session, current_user=current_user, action="NO_SHOW_REVERTED", resource_type="appointment",
+                 resource_id=appt.id, patient_id=appt.patient_id, reason=payload.reason,
+                 old_value={"status": "no_show"}, new_value={"status": "scheduled"})
+    await session.commit()
+    await session.refresh(appt)
+
+    tenant = current_user.get("tenant_schema", "public")
+    await ws_manager.broadcast(tenant, "appointment:update", {
+        "event": "appointment_no_show_reverted",
         "appointment_id": str(appt.id),
     })
     return await _enrich(appt, session)

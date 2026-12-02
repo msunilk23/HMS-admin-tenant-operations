@@ -9,6 +9,7 @@ export interface DoctorSchedule {
   end_time: string
   slot_duration_minutes: number
   capacity: number
+  overflow_capacity: number   // A-09: walk-ins beyond the slots
   effective_from: string | null
   effective_to: string | null
   room: string | null

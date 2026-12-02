@@ -18,6 +18,8 @@ import { patientService } from '@/services/patientService'
 import { useWebSocket } from '@/hooks/useWebSocket'
 import { RegisterPatientModal } from '@/components/shared/RegisterPatientModal'
 import type { Appointment, AppointmentSlot, Doctor, Patient, Department } from '@/types/common'
+import { useAuthStore } from '@/features/auth/authStore'
+import { canMarkNoShow, canUndoNoShow } from './appointmentActions'
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -863,6 +865,22 @@ export default function AppointmentsPage() {
     mutationFn: appointmentService.cancel,
     onSuccess: () => qc.invalidateQueries({ queryKey: ['appointments'] }),
   })
+  const [actionError, setActionError] = useState('')
+  const role = useAuthStore(state => state.user?.role)
+  const noShowMut = useMutation({
+    mutationFn: appointmentService.noShow,
+    onSuccess: () => { setActionError(''); qc.invalidateQueries({ queryKey: ['appointments'] }) },
+    onError: (e: any) => setActionError(typeof e?.response?.data?.detail === 'string' ? e.response.data.detail : 'Could not mark no-show'),
+  })
+  const undoNoShowMut = useMutation({
+    mutationFn: ({ id, reason }: { id: string; reason: string }) => appointmentService.revertNoShow(id, reason),
+    onSuccess: () => { setActionError(''); qc.invalidateQueries({ queryKey: ['appointments'] }) },
+    onError: (e: any) => setActionError(typeof e?.response?.data?.detail === 'string' ? e.response.data.detail : 'Could not undo the no-show'),
+  })
+  const undoNoShow = (id: string) => {
+    const reason = window.prompt('Reason for undoing the no-show (required):')?.trim()
+    if (reason) undoNoShowMut.mutate({ id, reason })
+  }
 
   const prevDay = () => setSelectedDate(format(subDays(new Date(selectedDate), 1), 'yyyy-MM-dd'))
   const nextDay = () => setSelectedDate(format(addDays(new Date(selectedDate), 1), 'yyyy-MM-dd'))
@@ -952,6 +970,10 @@ export default function AppointmentsPage() {
             </select>
           </div>
 
+          {actionError && (
+            <p role="alert" className="mb-3 text-sm text-red-700 bg-red-50 rounded-lg px-3 py-2">{actionError}</p>
+          )}
+
           {isLoading ? (
             <p className="text-sm text-gray-400 text-center py-12">Loading…</p>
           ) : appointments.length === 0 ? (
@@ -1021,7 +1043,25 @@ export default function AppointmentsPage() {
                         >
                           Cancel
                         </button>
+                        {canMarkNoShow(appt) && (
+                          <button
+                            onClick={() => noShowMut.mutate(appt.id)}
+                            disabled={noShowMut.isPending}
+                            className="px-3 py-1.5 bg-gray-100 text-gray-600 rounded-lg text-xs font-medium hover:bg-gray-200 disabled:opacity-50"
+                          >
+                            No-show
+                          </button>
+                        )}
                       </>
+                    )}
+                    {canUndoNoShow(appt, role) && (
+                      <button
+                        onClick={() => undoNoShow(appt.id)}
+                        disabled={undoNoShowMut.isPending}
+                        className="px-3 py-1.5 bg-amber-50 text-amber-700 rounded-lg text-xs font-medium hover:bg-amber-100 disabled:opacity-50"
+                      >
+                        Undo no-show
+                      </button>
                     )}
                     {appt.status === 'checked_in' && (
                       <span className="text-xs text-yellow-600 font-medium">In queue</span>

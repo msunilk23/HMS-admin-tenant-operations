@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime
 from typing import Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 AppointmentStatusLiteral = Literal[
@@ -42,6 +42,19 @@ class AppointmentCancel(BaseModel):
 
 class AppointmentNoShow(BaseModel):
     reason: Optional[str] = Field(None, max_length=500)
+
+
+class AppointmentNoShowRevert(BaseModel):
+    """Undo a wrong no-show (hospital admin, A-10a). The reason is required."""
+    reason: str = Field(..., max_length=500)
+
+    @field_validator("reason")
+    @classmethod
+    def _reason_not_blank(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("A reason is required")
+        return value
 
 
 class AppointmentReschedule(BaseModel):

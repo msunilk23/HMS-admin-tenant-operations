@@ -46,6 +46,7 @@ class Settings(BaseSettings):
 
     # Public (patient) and field API (A-08). Patient/field tokens are signed with
     # keys derived from SECRET_KEY for that purpose only, never the staff key.
+    MSG91_WEBHOOK_RATE_LIMIT_PER_MINUTE: int = 600   # per IP (A-10a); MSG91 sends reports in bursts
     PUBLIC_RATE_LIMIT_PER_MINUTE: int = 120           # per IP, all /api/public/v1/{slug}/... routes
     PATIENT_ACCESS_TOKEN_MINUTES: int = 15
     PATIENT_REFRESH_TOKEN_DAYS: int = 30

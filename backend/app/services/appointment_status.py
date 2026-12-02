@@ -27,6 +27,8 @@ ALLOWED_TRANSITIONS: dict[str, frozenset[str]] = {
     "no_show": frozenset(),
 }
 TERMINAL_STATUSES = frozenset(s for s, targets in ALLOWED_TRANSITIONS.items() if not targets)
+# Admin corrections outside the normal rules (A-10a): undo a wrong no-show.
+CORRECTIONS = frozenset({("no_show", "scheduled")})
 
 
 class AppointmentTransitionError(ValueError):
@@ -53,18 +55,23 @@ def set_status(
     reason: Optional[str] = None,
     *,
     initial: bool = False,
+    correction: bool = False,
 ) -> Optional[AppointmentStatusHistory]:
     """Set ``appt.status`` and record the change. ``initial`` records a new booking (from = NULL).
 
     No row is written when the status does not change (e.g. rescheduling a scheduled appointment).
-    Raises :class:`AppointmentTransitionError` for a transition that is not allowed.
+    Raises :class:`AppointmentTransitionError` for a transition that is not allowed. ``correction``
+    allows only the admin corrections in :data:`CORRECTIONS` (e.g. undo a wrong no-show).
     """
     from_status: Any = None if initial else appt.status
     if not initial and from_status == to_status:
         return None
     if initial and to_status not in INITIAL_STATUSES:
         raise AppointmentTransitionError(f"A new appointment cannot start as '{to_status}'")
-    if not initial and not can_transition(from_status, to_status):
+    if correction:
+        if (from_status, to_status) not in CORRECTIONS:
+            raise AppointmentTransitionError(f"'{from_status}' → '{to_status}' is not an allowed correction")
+    elif not initial and not can_transition(from_status, to_status):
         raise AppointmentTransitionError(f"Appointment status '{from_status}' cannot change to '{to_status}'")
     appt.status = to_status
     if to_status == "cancelled":

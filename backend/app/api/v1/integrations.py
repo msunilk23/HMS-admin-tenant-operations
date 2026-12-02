@@ -14,7 +14,9 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.dependencies import require_role
+from app.core.rate_limit import client_ip, hit_rate_limit
 from app.core.razorpay_service import verify_webhook_signature
 from app.db.engine import AsyncSessionLocal, get_session, tenant_schema_var
 from app.integrations.providers import public_provider_catalogue
@@ -375,6 +377,11 @@ async def msg91_webhook(integration_endpoint_id: str, request: Request):
     The tenant comes from the endpoint ID in the URL; the request must carry the
     connection's webhook secret in ``X-HMS-Webhook-Secret``.
     """
+    # A-10a: per-IP limit before any lookup (fails open: MSG91 reports must not be lost to a Redis outage).
+    if not await hit_rate_limit("msg91_webhook", client_ip(request),
+                                limit=settings.MSG91_WEBHOOK_RATE_LIMIT_PER_MINUTE, window_seconds=60,
+                                fail_open=True):
+        raise HTTPException(status_code=429, detail="Too many requests")
     target = await _resolve_msg91_webhook(integration_endpoint_id)
     if target is None:
         raise HTTPException(status_code=404, detail="Integration endpoint not found")

@@ -214,6 +214,12 @@ export const appointmentService = {
   cancel: (id: string) =>
     apiClient.patch<Appointment>(`/appointments/${id}/cancel`, {}).then(r => r.data),
 
+  noShow: (id: string) =>
+    apiClient.post<Appointment>(`/appointments/${id}/no-show`, {}).then(r => r.data),
+
+  revertNoShow: (id: string, reason: string) =>
+    apiClient.post<Appointment>(`/appointments/${id}/revert-no-show`, { reason }).then(r => r.data),
+
   checkin: (id: string, waive_fee = false) =>
     apiClient.post<CheckInResult>(`/appointments/${id}/checkin`, { waive_fee }).then(r => r.data),
 }
