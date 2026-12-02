@@ -25,6 +25,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 from app.core.config import settings
 from app.models.tenant.appointment import Appointment
 from app.services.appointment_notifications import notify_appointment
+from app.services.disruption_rules import waiting_on_unavailable_doctor
 from app.services.notifications import TemplateKey, hospital_context
 from app.worker.outbox_consumer import quoted_schema
 
@@ -63,7 +64,8 @@ class AppointmentReminderJob:
                 context = await hospital_context(s, schema)
                 rows = (await s.execute(
                     select(Appointment)
-                    .where(Appointment.status.in_(REMINDABLE), getattr(Appointment, marker).is_(None), *conditions)
+                    .where(Appointment.status.in_(REMINDABLE), getattr(Appointment, marker).is_(None),
+                           ~waiting_on_unavailable_doctor(), *conditions)          # A-12
                     .order_by(Appointment.slot_time)
                     .limit(REMINDER_BATCH)
                     .with_for_update(skip_locked=True)

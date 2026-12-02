@@ -169,6 +169,37 @@ appointment counts against slot capacity like a scheduled one).
 - Rescheduling queues `appt_rescheduled` and cancelling queues `appt_cancelled` (MSG91 via the outbox; sent only
   when the tenant has those templates). Walk-ins get no message.
 
+## Doctor disruptions (A-12)
+
+`/api/v1/schedule-disruptions` — receptionist and hospital_admin (a doctor may list their own). Screen: Front Desk →
+Doctor Disruptions.
+
+- `POST /preview` (same body as create) → `{checked_in: [...], not_arrived: [...]}`: appointments with a slot in the
+  window (scheduled, confirmed, checked in). Changes nothing.
+- `POST ""` — body `{doctor_id, disruption_type: delay|block|leave, start_at, end_at, delay_minutes (delay only),
+  reason_internal?, facility_id?}`. Links the window's appointments (`appointments.disruption_id`) and:
+  - **delay**: `expected_time` = slot + delay; patients not arrived get `doctor_delayed` (variable `expected_time`),
+    at most one per appointment per 30 min unless the time moves ≥ 15 min. Checked-in patients: time updated, no message.
+  - **block / leave**: creates a schedule exception (nothing new can be booked in the window); patients not arrived
+    get `doctor_unavailable` (WhatsApp buttons `reschedule`, `other_doctor`, `cancel`). They stay `scheduled` until
+    acted on, get no reminders and are not marked no-show while waiting. Checked-in patients are not messaged.
+  - Audit `DISRUPTION_CREATED`; event `schedule.disruption_created`. `reason_internal` is never sent to patients.
+- Replies (worker, `notification.reply_received` on `doctor_unavailable`; first reply only):
+  `reschedule` → the doctor's next free slot after the disruption within 7 days (`appt_rescheduled`), else flagged
+  `reschedule_no_slot`; `other_doctor` → flagged for staff; `cancel` → cancelled (`appt_cancelled`).
+  The outcome is in `disruption_reply` (`reschedule`, `reschedule_no_slot`, `other_doctor`, `moved`, `cancel`).
+- `GET ""?doctor_id=&active_only=true`, `GET /{id}/appointments` (patient, slot, expected time, checked in, told,
+  reply).
+- `POST /{id}/bulk` `{action: reschedule|cancel, appointment_ids}` → `{done, failed: [{appointment_id, reason}]}` —
+  only appointments still waiting on this disruption.
+- `GET /appointments/{id}/alternatives` — same-department doctors with their first free slot (7 days);
+  `POST /appointments/{id}/move` `{doctor_id, slot_time}` — moves (schedule lock + capacity; 409 when full) and
+  sends `appt_rescheduled`.
+- `POST /{id}/undo` — lifts the exception, clears delays, sends `doctor_available` to patients who were told and are
+  still waiting (not moved or cancelled); 409 if already undone. Audit `DISRUPTION_CANCELLED`.
+- Twilio button replies arrive on the Twilio webhook (`ButtonPayload` + `OriginalRepliedMessageSid`) and are matched
+  on the replied-to message; the Content template's button ids must be `reschedule`, `other_doctor`, `cancel`.
+
 ## Vendor-neutral patient messaging (A-05b)
 
 Each hospital chooses its vendor per channel (`PUT /api/v1/integrations/communication-routes/{SMS|WHATSAPP}`):
@@ -282,6 +313,9 @@ Variables used by the built-in call sites (the registry entry must list the name
 | `appt_rescheduled` | same as `appt_confirmed` (the new time) |
 | `appt_cancelled` | same as `appt_confirmed` (the cancelled time; the cancel reason is never sent) |
 | `appt_reminder` | same as `appt_confirmed` (day-before and hours-before reminders, A-11) |
+| `doctor_delayed` | same as `appt_confirmed` + `expected_time` (A-12) |
+| `doctor_unavailable` | same as `appt_confirmed`; WhatsApp buttons `reschedule`, `other_doctor`, `cancel` (A-12) |
+| `doctor_available` | same as `appt_confirmed` (disruption undone, A-12) |
 | `patient_welcome` | `patient_name`, `hospital_name`, `uhid` |
 | `prescription_ready` | `patient_name`, `hospital_name`, `doctor_name`, `document_link` |
 

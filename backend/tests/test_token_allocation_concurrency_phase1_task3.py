@@ -63,6 +63,8 @@ def monkeypatch_module():
 async def pg(monkeypatch_module):
     """Provision a real Postgres tenant schema with the tables issue_token touches."""
     from app.db.base import Base
+    from app.models.tenant.doctor_schedule_exception import DoctorScheduleException
+    from app.models.tenant.schedule_disruption import ScheduleDisruption
     from app.models.tenant.appointment import Appointment
     from app.models.tenant.facility import Facility
     from app.models.tenant.audit_log import AuditLog
@@ -80,7 +82,8 @@ async def pg(monkeypatch_module):
         await conn.execute(text(f'SET search_path TO "{SCHEMA}", public'))
         tables = [
             Facility.__table__,  # A-06: schedules/appointments reference facilities
-            Department.__table__, Doctor.__table__, Appointment.__table__,
+            Department.__table__, Doctor.__table__, DoctorScheduleException.__table__, ScheduleDisruption.__table__,  # A-12: appointments.disruption_id
+            Appointment.__table__,
             Patient.__table__, Visit.__table__, QueueToken.__table__,
             TokenCounter.__table__, AuditLog.__table__,
         ]

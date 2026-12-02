@@ -58,7 +58,7 @@ describe('navConfig RBAC filtering', () => {
   it('receptionist sees Front Desk but not Pharmacy or Administration', () => {
     const tree = filterNavTree(NAV_TREE, ctx({ role: 'receptionist' }))
     expect(domainLabels(tree)).toEqual(['Front Desk', 'Requests'])
-    expect(leafLabels(tree)).toEqual(['Dashboard', 'Patients', 'Register Visit', 'Appointments', 'OPD Queue', 'Patient Routing', 'Indents'])
+    expect(leafLabels(tree)).toEqual(['Dashboard', 'Patients', 'Register Visit', 'Appointments', 'Doctor Disruptions', 'OPD Queue', 'Patient Routing', 'Indents'])
   })
 
   it('nurse sees Patients, Appointments, OPD Queue, Vitals, and Nurse Roster', () => {

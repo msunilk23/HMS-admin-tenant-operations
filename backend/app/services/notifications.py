@@ -28,6 +28,7 @@ class TemplateKey:
     APPT_CANCELLED = "appt_cancelled"
     DOCTOR_DELAYED = "doctor_delayed"
     DOCTOR_UNAVAILABLE = "doctor_unavailable"
+    DOCTOR_AVAILABLE = "doctor_available"           # A-12: a disruption was undone
     PATIENT_WELCOME = "patient_welcome"
     PRESCRIPTION_READY = "prescription_ready"
     OTP = "otp"
@@ -39,7 +40,7 @@ DOCUMENT_LINK_VARIABLE = "document_link"
 _APPOINTMENT_VARIABLES = ["patient_name", "hospital_name", "appointment_date", "appointment_time", "doctor_name"]
 
 # A-05b: what each template key HMS sends needs from a registered template
-# (key: description, variables, channels). Doctor-delayed/unavailable are added with A-12.
+# (key: description, variables, channels).
 TEMPLATE_KEYS: dict[str, tuple[str, list[str], list[str]]] = {
     TemplateKey.APPT_CONFIRMED: ("Appointment booked or hold confirmed", _APPOINTMENT_VARIABLES, ["whatsapp", "sms"]),
     TemplateKey.APPT_RESCHEDULED: ("Appointment moved (new time)", _APPOINTMENT_VARIABLES, ["whatsapp", "sms"]),
@@ -51,6 +52,12 @@ TEMPLATE_KEYS: dict[str, tuple[str, list[str], list[str]]] = {
     TemplateKey.PRESCRIPTION_READY: ("Prescription PDF link after the consultation",
                                      ["patient_name", "hospital_name", "doctor_name", DOCUMENT_LINK_VARIABLE],
                                      ["whatsapp", "sms"]),
+    TemplateKey.DOCTOR_DELAYED: ("Doctor running late: new expected time (A-12)",
+                                 [*_APPOINTMENT_VARIABLES, "expected_time"], ["whatsapp", "sms"]),
+    TemplateKey.DOCTOR_UNAVAILABLE: ("Doctor unavailable; WhatsApp buttons reschedule / other_doctor / cancel (A-12)",
+                                     _APPOINTMENT_VARIABLES, ["whatsapp", "sms"]),
+    TemplateKey.DOCTOR_AVAILABLE: ("Disruption undone: the appointment stands (A-12)", _APPOINTMENT_VARIABLES,
+                                   ["whatsapp", "sms"]),
     TemplateKey.OTP: ("Patient sign-in code (vendors without their own OTP service, e.g. Twilio)",
                       ["otp", "expiry_minutes"], ["sms"]),
 }

@@ -66,6 +66,9 @@ then register that vendor's templates (Admin → Message Templates).
 - [ ] Content templates approved in Twilio; register each with its Content SID (`HX…`). Put the variables in the
       order the Twilio template numbers them; a WhatsApp media template takes the document link as its last variable.
 - [ ] An **`otp`** SMS template (variables `otp`, `expiry_minutes`) — Twilio has no OTP service in HMS.
+- [ ] `doctor_unavailable` WhatsApp Content template with quick-reply button **ids** `reschedule`, `other_doctor`,
+      `cancel` (A-12), and the WhatsApp sender's **incoming-message webhook** set to the same
+      `.../webhooks/twilio/<integration_endpoint_id>` URL so button replies reach HMS.
 
 **MSG91 connection** (if MSG91 is the vendor; Admin → Integrations; API `POST /api/v1/integrations/connections`, secrets via
 `POST /api/v1/integrations/connections/msg91/secret`, then `.../test` and `.../enable`):
@@ -88,9 +91,12 @@ order:
 | `appt_cancelled` | same as `appt_confirmed` (cancelled time) | cancel (A-10) |
 | `patient_welcome` | `patient_name`, `hospital_name`, `uhid` | registration |
 | `appt_reminder` | same as `appt_confirmed` | day-before and 2-hours-before reminders (A-11) |
+| `doctor_delayed` | same as `appt_confirmed` + `expected_time` | doctor running late (A-12) |
+| `doctor_unavailable` | same as `appt_confirmed`; WhatsApp buttons `reschedule`, `other_doctor`, `cancel` | block / leave (A-12) |
+| `doctor_available` | same as `appt_confirmed` | disruption undone (A-12) |
 | `prescription_ready` | `patient_name`, `hospital_name`, `doctor_name`, `document_link` | consultation completion |
 
-- [ ] All six registered for both channels (missing ones are recorded as unsendable, not sent).
+- [ ] All nine registered for both channels (missing ones are recorded as unsendable, not sent).
 - [ ] Reminder timing: `REMINDER_DAY_BEFORE_LOCAL_TIME` (default 18:00 tenant time) and `REMINDER_HOURS_BEFORE`
       (default 2) in `.env` — one setting for all hospitals for now. Doctor-delayed/unavailable templates come with A-12.
 

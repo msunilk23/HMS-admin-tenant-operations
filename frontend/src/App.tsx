@@ -21,6 +21,7 @@ import BrandingPage from '@/features/admin/BrandingPage'
 import NurseRosterAdminPage from '@/features/admin/NurseRosterAdminPage'
 import IntegrationsAdminPage from '@/features/admin/IntegrationsAdminPage'
 import NotificationTemplatesPage from '@/features/admin/NotificationTemplatesPage'
+import DisruptionsPage from '@/features/appointments/DisruptionsPage'
 import AppointmentsPage from '@/features/appointments/AppointmentsPage'
 import RegisterVisitPage from '@/features/reception/RegisterVisitPage'
 import ChangePasswordPage from '@/features/auth/ChangePasswordPage'
@@ -123,6 +124,7 @@ export default function App() {
             <Route path="/patients" element={<RoleGuard allowed={CLINICAL}><PatientsPage /></RoleGuard>} />
             <Route path="/register-visit" element={<RoleGuard allowed={RECEPTION}><RegisterVisitPage /></RoleGuard>} />
             <Route path="/appointments" element={<FeatureGuard feature="appointments"><RoleGuard allowed={[...RECEPTION, 'nurse', 'doctor']}><AppointmentsPage /></RoleGuard></FeatureGuard>} />
+            <Route path="/appointments/disruptions" element={<FeatureGuard feature="appointments"><RoleGuard allowed={RECEPTION}><DisruptionsPage /></RoleGuard></FeatureGuard>} />
             <Route path="/queue" element={<FeatureGuard feature="opd_queue"><RoleGuard allowed={[...RECEPTION, 'nurse']}><QueuePage /></RoleGuard></FeatureGuard>} />
             <Route path="/routing" element={<RoleGuard allowed={ALL_STAFF}><PatientRoutingPage /></RoleGuard>} />
             <Route path="/nurse/vitals" element={<FeatureGuard feature="vitals"><RoleGuard allowed={NURSE}><NurseVitalsPage /></RoleGuard></FeatureGuard>} />

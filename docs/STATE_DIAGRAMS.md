@@ -117,13 +117,15 @@ Aadhaar and UHID are rejected by `emit_event()`):
 | Event type | Aggregate | Emitted when |
 | --- | --- | --- |
 | `appointment.booked` | appointment | `POST /api/v1/appointments`; walk-in registration (A-09); hold confirmed (A-11) |
-| `appointment.rescheduled` | appointment | `PATCH /api/v1/appointments/{id}/reschedule` |
+| `appointment.rescheduled` | appointment | `PATCH /api/v1/appointments/{id}/reschedule`; disruption reply, bulk reschedule or move (A-12) |
 | `appointment.cancelled` | appointment | `PATCH /api/v1/appointments/{id}/cancel` |
 | `appointment.checked_in` | appointment | `POST /api/v1/appointments/{id}/checkin`; `POST /api/v1/queue` with an `appointment_id` (A-10a); walk-in registration (A-09); consultation completion of a visit opened without check-in |
 | `appointment.no_show` | appointment | `POST /api/v1/appointments/{id}/no-show` (`automatic=false`); worker job `appointment_no_show` (`automatic=true`) |
 | `appointment.completed` | appointment | consultation completion (`complete_consultation`) |
 | `appointment.held` | appointment | `POST /api/v1/appointments/holds` (A-11) |
 | `appointment.hold_expired` | appointment | worker job `appointment_hold_expiry` (A-11) |
+| `schedule.disruption_created` | schedule_disruption | `POST /api/v1/schedule-disruptions` (A-12) |
+| `schedule.disruption_cancelled` | schedule_disruption | `POST /api/v1/schedule-disruptions/{id}/undo` (A-12) |
 | `appointment.no_show_reverted` | appointment | `POST /api/v1/appointments/{id}/revert-no-show` (A-10a) |
 | `visit.closed` | visit | `VisitWorkflowService.transition(..., CLOSED)` |
 | `invoice.paid` | invoice | an invoice becomes fully `paid` by a payment (desk payment, Razorpay webhook or sync, pharmacy cash or Razorpay verify). Not emitted for ₹0 fee-waived invoices created already `paid`. |

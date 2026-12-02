@@ -62,7 +62,14 @@ class Appointment(Base, TimestampMixin):
     reminder_day_before_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))    # A-11
     reminder_hours_before_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))  # A-11
     expected_time: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))  # NULL = on time
-    disruption_id: Mapped[Optional[uuid.UUID]] = mapped_column()  # FK added with schedule_disruptions (A-12)
+    disruption_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        ForeignKey("schedule_disruptions.id", ondelete="SET NULL", name="fk_appointments_disruption"))   # A-12
+    # A-12: patient's answer to "doctor unavailable", or how staff resolved it:
+    # reschedule | reschedule_no_slot | other_doctor | moved | cancel
+    disruption_reply: Mapped[Optional[str]] = mapped_column(String(20))
+    disruption_notified_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    delay_notified_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))        # throttle
+    delay_notified_expected_time: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     cancel_reason: Mapped[Optional[str]] = mapped_column(Text)
     cancelled_by: Mapped[Optional[uuid.UUID]] = mapped_column()
     cancelled_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))

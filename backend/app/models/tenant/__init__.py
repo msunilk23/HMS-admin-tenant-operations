@@ -19,6 +19,7 @@ from app.models.tenant.nurse_roster import NurseRoster
 from app.models.tenant.nurse_department import NurseDepartment
 from app.models.tenant.doctor_schedule import DoctorSchedule
 from app.models.tenant.doctor_schedule_exception import DoctorScheduleException
+from app.models.tenant.schedule_disruption import ScheduleDisruption
 from app.models.tenant.clinical_alert import ClinicalAlert
 from app.models.tenant.audit_log import AuditLog
 from app.models.tenant.token_counter import TokenCounter

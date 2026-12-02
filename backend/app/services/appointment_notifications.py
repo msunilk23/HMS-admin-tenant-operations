@@ -20,7 +20,8 @@ from app.services.notifications import hospital_context, send_notification
 
 async def notify_appointment(session: AsyncSession, appt: Appointment, template_key: str,
                              tenant_schema: Optional[str], *,
-                             context: Optional[tuple[str, ZoneInfo]] = None) -> bool:
+                             context: Optional[tuple[str, ZoneInfo]] = None,
+                             extra: Optional[dict[str, str]] = None) -> bool:
     """Queue ``template_key`` for the appointment's patient; False when nothing was queued."""
     if appt.appt_type == "walkin":
         return False
@@ -37,5 +38,6 @@ async def notify_appointment(session: AsyncSession, appt: Appointment, template_
         "appointment_date": slot_local.strftime("%d %b %Y"),
         "appointment_time": slot_local.strftime("%I:%M %p"),
         "doctor_name": doctor.full_name if doctor else "",
+        **(extra or {}),
     }, appointment_id=appt.id)
     return True

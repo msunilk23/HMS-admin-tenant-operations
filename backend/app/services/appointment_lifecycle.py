@@ -25,6 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.models.tenant.appointment import Appointment
 from app.models.tenant.visit import Visit
 from app.services.appointment_status import actor_id, set_status
+from app.services.disruption_rules import waiting_on_unavailable_doctor
 from app.services.doctor_availability_service import tenant_timezone
 from app.services.outbox import EventType, appointment_payload, emit_event
 from app.worker.outbox_consumer import quoted_schema
@@ -63,6 +64,7 @@ class AppointmentNoShowJob:
                         Appointment.status.in_(("scheduled", "confirmed")),
                         Appointment.slot_time < local_midnight.astimezone(timezone.utc),
                         ~exists().where(Visit.appointment_id == Appointment.id),
+                        ~waiting_on_unavailable_doctor(),       # A-12: told the doctor is away
                     )
                     .order_by(Appointment.slot_time)
                     .limit(NO_SHOW_BATCH)

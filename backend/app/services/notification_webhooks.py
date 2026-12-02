@@ -66,7 +66,26 @@ async def _apply_reply(session: AsyncSession, payload: str, now: datetime) -> bo
     n = await session.get(Notification, uuid.UUID(match.group(1)), with_for_update=True)
     if n is None:
         return False
-    n.reply, n.replied_at = match.group(2), now
+    return _record_reply(session, n, match.group(2), now)
+
+
+_REPLY_CODE = re.compile(r"^[a-z0-9_]{1,64}$")
+
+
+async def apply_twilio_reply(session: AsyncSession, original_message_id: str, code: str) -> bool:
+    """A-12: a Twilio WhatsApp button tap. Twilio cannot carry a per-message payload, so the notification is found
+    by the message the patient replied to (``OriginalRepliedMessageSid``); ``code`` is the button id."""
+    if not _REPLY_CODE.match(code or "") or not original_message_id:
+        return False
+    n = await session.scalar(select(Notification).where(
+        Notification.provider_message_id == original_message_id).with_for_update())
+    if n is None:
+        return False
+    return _record_reply(session, n, code, datetime.now(timezone.utc))
+
+
+def _record_reply(session: AsyncSession, n: Notification, code: str, now: datetime) -> bool:
+    n.reply, n.replied_at = code, now
     emit_event(session, EventType.NOTIFICATION_REPLY_RECEIVED, ("notification", n.id), {
         "notification_id": n.id,
         "template_key": n.template_key,
