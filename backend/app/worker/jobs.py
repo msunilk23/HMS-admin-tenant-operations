@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Optional
 
+from app.services.appointment_lifecycle import NO_SHOW_INTERVAL_SECONDS, AppointmentNoShowJob
 from app.services.routing_expiry_worker import EXPIRY_INTERVAL_SECONDS, expire_all_tenant_routes
 from app.worker.scheduler import PeriodicJob
 
@@ -12,10 +13,11 @@ if TYPE_CHECKING:
 NOTIFICATION_FALLBACK_INTERVAL_SECONDS = 60
 
 
-def default_jobs(delivery: Optional["NotificationDelivery"] = None) -> list[PeriodicJob]:
+def default_jobs(delivery: Optional["NotificationDelivery"] = None,
+                 session_factory=None) -> list[PeriodicJob]:
     if delivery is None:
         from app.services.notification_delivery import NotificationDelivery
-        delivery = NotificationDelivery()
+        delivery = NotificationDelivery(session_factory=session_factory)
     return [
         # PF-1 patient-route step expiry; previously a loop in the API lifespan.
         # expire_all_tenant_routes iterates the active tenants itself.
@@ -23,4 +25,7 @@ def default_jobs(delivery: Optional["NotificationDelivery"] = None) -> list[Peri
         # A-05: SMS fallback for WhatsApp messages still undelivered after the delay.
         PeriodicJob(name="notification_fallback", interval_seconds=NOTIFICATION_FALLBACK_INTERVAL_SECONDS,
                     func=delivery.schedule_fallbacks, per_tenant=True),
+        # A-10: past-day unattended appointments → no_show.
+        PeriodicJob(name="appointment_no_show", interval_seconds=NO_SHOW_INTERVAL_SECONDS,
+                    func=AppointmentNoShowJob(session_factory=session_factory).run, per_tenant=True),
     ]

@@ -28,7 +28,7 @@ class Worker:
         delivery.register(registry)          # notification.requested / notification.sms_fallback (A-05)
         PatientOtpDelivery(session_factory=session_factory).register(registry)   # patient.otp_requested (A-08)
         self.consumer = OutboxConsumer(session_factory=session_factory, registry=registry)
-        self.scheduler = Scheduler(default_jobs(delivery), session_factory=session_factory)
+        self.scheduler = Scheduler(default_jobs(delivery, session_factory), session_factory=session_factory)
         self.poll_interval_seconds = poll_interval_seconds
 
     async def run_cycle(self) -> int:

@@ -17,6 +17,7 @@ from app.models.tenant.prescription import Prescription
 from app.models.tenant.queue_token import QueueToken
 from app.models.tenant.visit import Visit, VisitStatus
 from app.core.prescription_pdf_service import canonical_prescription_snapshot
+from app.services.appointment_lifecycle import complete_linked_appointment
 from app.services.audit_service import record_audit
 from app.services.patient_routing import ensure_route
 from app.services.visit_workflow import VisitTransitionSource, VisitWorkflowService
@@ -84,6 +85,7 @@ async def complete_consultation(session: AsyncSession, visit_id: uuid.UUID, curr
     consultation.status = "completed"
     await VisitWorkflowService.transition(session, visit, VisitStatus.CONSULTATION_COMPLETED, current_user.get("sub"), VisitTransitionSource.DOCTOR)
     await VisitWorkflowService.transition(session, visit, VisitStatus.CLOSED, current_user.get("sub"), VisitTransitionSource.DOCTOR)
+    await complete_linked_appointment(session, visit, current_user)   # A-10
     token = (await session.execute(select(QueueToken).where(QueueToken.visit_id == visit.id).with_for_update())).scalar_one_or_none()
     if token:
         token.status = "completed"

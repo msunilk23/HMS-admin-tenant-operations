@@ -40,6 +40,10 @@ class AppointmentCancel(BaseModel):
     reason: Optional[str] = Field(None, max_length=500)
 
 
+class AppointmentNoShow(BaseModel):
+    reason: Optional[str] = Field(None, max_length=500)
+
+
 class AppointmentReschedule(BaseModel):
     slot_time: datetime
     notes: Optional[str] = Field(None, max_length=1000)

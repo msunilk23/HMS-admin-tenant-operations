@@ -155,6 +155,20 @@ appointment counts against slot capacity like a scheduled one).
 - `GET /api/v1/appointments?date=` uses the tenant timezone and covers the whole local day (it used to stop at
   23:00 IST). Patients and doctors are loaded in two batched queries, not one per appointment.
 
+## Appointment lifecycle (A-10)
+
+- Status changes follow fixed rules (see `docs/STATE_DIAGRAMS.md`); `completed`, `cancelled` and `no_show` are
+  terminal. Reschedule, cancel and no-show of an appointment in a status that does not allow it → 400. Changed:
+  a `no_show` appointment can no longer be rescheduled or cancelled (book a new one).
+- `POST /api/v1/appointments/{id}/no-show` — receptionist, hospital_admin; optional body `{"reason": "..."}` (max 500).
+  Only `scheduled`/`confirmed` appointments whose slot time has passed (else 400). Writes history and
+  `appointment.no_show`.
+- The worker job `appointment_no_show` (every 15 min, per tenant) marks `scheduled`/`confirmed` appointments from an
+  earlier tenant-local day that have no visit as `no_show` (history actor `null`, `automatic=true`).
+- Completing a consultation marks the visit's appointment `completed` (`appointment.completed`).
+- Rescheduling queues `appt_rescheduled` and cancelling queues `appt_cancelled` (MSG91 via the outbox; sent only
+  when the tenant has those templates). Walk-ins get no message.
+
 ## Walk-ins through appointments (A-09)
 
 - Doctor schedules have `overflow_capacity` (create/update/read; integer ≥ 0, default 0): how many walk-ins a
@@ -203,6 +217,8 @@ Variables used by the built-in call sites (the registry entry must list the name
 | template_key | variables available |
 | --- | --- |
 | `appt_confirmed` | `patient_name`, `hospital_name`, `appointment_date`, `appointment_time`, `doctor_name` |
+| `appt_rescheduled` | same as `appt_confirmed` (the new time) |
+| `appt_cancelled` | same as `appt_confirmed` (the cancelled time; the cancel reason is never sent) |
 | `patient_welcome` | `patient_name`, `hospital_name`, `uhid` |
 | `prescription_ready` | `patient_name`, `hospital_name`, `doctor_name`, `document_link` |
 

@@ -28,6 +28,7 @@ from app.models.tenant.visit import Visit, VisitStatus
 from app.schemas.appointment import (
     AppointmentCancel,
     AppointmentCreate,
+    AppointmentNoShow,
     AppointmentRead,
     AppointmentReschedule,
     AppointmentStatusHistoryRead,
@@ -38,7 +39,7 @@ from app.schemas.appointment import (
 from app.core.razorpay_service import create_razorpay_order
 from app.services.token_allocation import TokenAllocationConflict, allocate_and_create_token
 from app.services.visit_workflow import VisitTransitionSource, VisitWorkflowService
-from app.services.appointment_status import actor_id, set_status
+from app.services.appointment_status import actor_id, can_transition, set_status
 from app.services.doctor_availability_service import available_slots, tenant_timezone, validate_slot
 from app.services.notifications import TemplateKey, hospital_context, send_notification
 from app.services.outbox import EventType, appointment_payload, emit_event
@@ -69,6 +70,31 @@ def _normalize_utc(dt: datetime) -> datetime:
     if dt.tzinfo is None:
         return dt.replace(tzinfo=timezone.utc)
     return dt.astimezone(timezone.utc)
+
+
+def _refuse_transition(appt: Appointment, to_status: str, action: str) -> None:
+    """400 when ``appt`` cannot move to ``to_status`` (A-10 transition rules)."""
+    if appt.status != to_status and not can_transition(appt.status, to_status):
+        raise HTTPException(status_code=400, detail=f"Cannot {action} appointment with status '{appt.status}'")
+
+
+async def _notify_patient(session: AsyncSession, appt: Appointment, template_key: str, current_user: dict) -> None:
+    """Queue ``template_key`` with the appointment's details. Walk-ins are at the desk: no message."""
+    if appt.appt_type == "walkin":
+        return
+    patient = await session.get(Patient, appt.patient_id)
+    doctor = await session.get(Doctor, appt.doctor_id)
+    if patient is None:
+        return
+    hospital_name, tenant_tz = await hospital_context(session, current_user.get("tenant_schema"))
+    slot_local = _normalize_utc(appt.slot_time).astimezone(tenant_tz)
+    send_notification(session, patient, template_key, {
+        "patient_name": patient.first_name,
+        "hospital_name": hospital_name,
+        "appointment_date": slot_local.strftime("%d %b %Y"),
+        "appointment_time": slot_local.strftime("%I:%M %p"),
+        "doctor_name": doctor.full_name if doctor else "",
+    }, appointment_id=appt.id)
 
 
 async def _enrich_many(appts: List[Appointment], session: AsyncSession) -> List[AppointmentRead]:
@@ -293,11 +319,7 @@ async def reschedule_appointment(
     appt = await session.get(Appointment, appt_id)
     if not appt:
         raise HTTPException(status_code=404, detail="Appointment not found")
-    if appt.status in ("cancelled", "completed", "checked_in"):
-        raise HTTPException(
-            status_code=400,
-            detail=f"Cannot reschedule appointment with status '{appt.status}'",
-        )
+    _refuse_transition(appt, "scheduled", "reschedule")
 
     try:
         matching_slot, schedule = await validate_slot(
@@ -331,6 +353,7 @@ async def reschedule_appointment(
         "previous_slot_time": previous_slot_time,
         "previous_status": previous_status,
     })
+    await _notify_patient(session, appt, TemplateKey.APPT_RESCHEDULED, current_user)
 
     await session.commit()
     await session.refresh(appt)
@@ -359,17 +382,16 @@ async def cancel_appointment(
     appt = await session.get(Appointment, appt_id)
     if not appt:
         raise HTTPException(status_code=404, detail="Appointment not found")
-    if appt.status in ("cancelled", "completed"):
-        raise HTTPException(
-            status_code=400,
-            detail=f"Cannot cancel appointment with status '{appt.status}'",
-        )
+    if appt.status == "cancelled":
+        raise HTTPException(status_code=400, detail="Cannot cancel appointment with status 'cancelled'")
+    _refuse_transition(appt, "cancelled", "cancel")
     previous_status = appt.status
     set_status(session, appt, "cancelled", actor_id(current_user), payload.reason if payload else None)
     emit_event(session, EventType.APPOINTMENT_CANCELLED, ("appointment", appt.id), {
         **appointment_payload(appt),
         "previous_status": previous_status,
     })
+    await _notify_patient(session, appt, TemplateKey.APPT_CANCELLED, current_user)
     await session.commit()
     await session.refresh(appt)
 
@@ -379,6 +401,46 @@ async def cancel_appointment(
         "appointment_id": str(appt.id),
     })
 
+    return await _enrich(appt, session)
+
+
+# ── No-show (A-10) ────────────────────────────────────────────────────────────
+
+@router.post("/{appt_id}/no-show", response_model=AppointmentRead)
+async def no_show_appointment(
+    appt_id: uuid.UUID,
+    payload: Optional[AppointmentNoShow] = None,
+    session: AsyncSession = Depends(get_session),
+    current_user: dict = Depends(require_role(
+        "receptionist", "hospital_admin",
+    )),
+):
+    """Mark a scheduled/confirmed appointment whose slot time has passed as ``no_show``."""
+    appt = (await session.execute(
+        select(Appointment).where(Appointment.id == appt_id).with_for_update()
+    )).scalar_one_or_none()
+    if not appt:
+        raise HTTPException(status_code=404, detail="Appointment not found")
+    if appt.status == "no_show":
+        raise HTTPException(status_code=400, detail="Appointment is already marked no-show")
+    _refuse_transition(appt, "no_show", "mark no-show for")
+    if _normalize_utc(appt.slot_time) > datetime.now(timezone.utc):
+        raise HTTPException(status_code=400, detail="The appointment time has not passed yet")
+    previous_status = appt.status
+    set_status(session, appt, "no_show", actor_id(current_user), payload.reason if payload else None)
+    emit_event(session, EventType.APPOINTMENT_NO_SHOW, ("appointment", appt.id), {
+        **appointment_payload(appt),
+        "previous_status": previous_status,
+        "automatic": False,
+    })
+    await session.commit()
+    await session.refresh(appt)
+
+    tenant = current_user.get("tenant_schema", "public")
+    await ws_manager.broadcast(tenant, "appointment:update", {
+        "event": "appointment_no_show",
+        "appointment_id": str(appt.id),
+    })
     return await _enrich(appt, session)
 
 

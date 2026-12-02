@@ -17,16 +17,19 @@ stateDiagram-v2
     IN_CONSULTATION --> CANCELLED
 ```
 
-## Appointment status (A-07)
+## Appointment status (A-07, A-10)
 
-Every change is recorded in `appointment_status_history` (from, to, actor, reason, at).
-`held` is reserved for the hold → confirm flow (A-11); nothing creates it yet.
+Every change is recorded in `appointment_status_history` (from, to, actor, reason, at) and writes an outbox
+event. `set_status()` refuses any transition not shown here (API: 400). `completed`, `cancelled` and `no_show`
+are terminal. `held` is reserved for the hold → confirm flow (A-11); nothing creates it yet.
 
 ```mermaid
 stateDiagram-v2
     [*] --> held: hold (A-11)
     [*] --> scheduled: book
+    [*] --> checked_in: walk-in (A-09)
     held --> scheduled: confirm (A-11)
+    held --> confirmed: confirm (A-11)
     held --> cancelled: hold expired / released (A-11)
     scheduled --> confirmed
     confirmed --> scheduled: reschedule
@@ -35,10 +38,17 @@ stateDiagram-v2
     scheduled --> cancelled: cancel
     confirmed --> cancelled: cancel
     checked_in --> cancelled: cancel
-    scheduled --> no_show
-    confirmed --> no_show
-    checked_in --> completed
+    scheduled --> no_show: no-show endpoint / past-day job
+    confirmed --> no_show: no-show endpoint / past-day job
+    checked_in --> completed: consultation completed
+    completed --> [*]
+    cancelled --> [*]
+    no_show --> [*]
 ```
+
+Rescheduling a `scheduled` appointment keeps its status (no history row; `appointment.rescheduled` is emitted).
+When consultation completion finds the visit's appointment still `scheduled`/`confirmed` (visit opened without
+check-in) it records `checked_in` then `completed`; a cancelled/no-show appointment is left as is.
 
 ## Independent workflows
 
@@ -104,10 +114,12 @@ Aadhaar and UHID are rejected by `emit_event()`):
 
 | Event type | Aggregate | Emitted when |
 | --- | --- | --- |
-| `appointment.booked` | appointment | `POST /api/v1/appointments` |
+| `appointment.booked` | appointment | `POST /api/v1/appointments`; walk-in registration (A-09) |
 | `appointment.rescheduled` | appointment | `PATCH /api/v1/appointments/{id}/reschedule` |
 | `appointment.cancelled` | appointment | `PATCH /api/v1/appointments/{id}/cancel` |
-| `appointment.checked_in` | appointment | `POST /api/v1/appointments/{id}/checkin` |
+| `appointment.checked_in` | appointment | `POST /api/v1/appointments/{id}/checkin`; walk-in registration (A-09); consultation completion of a visit opened without check-in |
+| `appointment.no_show` | appointment | `POST /api/v1/appointments/{id}/no-show` (`automatic=false`); worker job `appointment_no_show` (`automatic=true`) |
+| `appointment.completed` | appointment | consultation completion (`complete_consultation`) |
 | `visit.closed` | visit | `VisitWorkflowService.transition(..., CLOSED)` |
 | `invoice.paid` | invoice | an invoice becomes fully `paid` by a payment (desk payment, Razorpay webhook or sync, pharmacy cash or Razorpay verify). Not emitted for ₹0 fee-waived invoices created already `paid`. |
 
