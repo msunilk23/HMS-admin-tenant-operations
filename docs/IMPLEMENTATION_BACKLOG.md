@@ -346,7 +346,7 @@ current: each task that adds a setup step updates it). Closes A-10a #1.
 **Follow-ups:** (1) No systemd unit for the API in `infra/systemd/` (worker only). (2) CI (`task7-e2e.yml`) runs only
 on manual dispatch and its last runs failed → make it green and run it on pull requests before the pilot.
 
-### [ ] A-11 Holds, confirmations and reminders — week 3 — depends A-05, A-07
+### [x] A-11 Holds, confirmations and reminders — week 3 — depends A-05, A-07
 **Scope:** `hold` → `confirm` flow with `hold_expires_at` (default 5 min); worker releases expired holds;
 reminders day before (configurable time) and 2 h before; no reminder for cancelled/checked-in.
 Also (decided 2 Dec): remove the in-process `asyncio.Lock` from booking (A-07 #5; the PostgreSQL row lock stays);
@@ -354,6 +354,15 @@ worker job clears `notifications.variables` **30 days** after a notification is 
 status and timestamps kept for audit) (A-05 #6, data minimisation).
 **Acceptance criteria:** held slot unavailable to others until expiry; expired hold frees capacity;
 reminders scheduled and skipped correctly; variables cleared after 30 days and not before.
+**Done (#31):** migration 0104 (reminder markers, held-expiry index). `POST /appointments/holds` and
+`POST /appointments/{id}/confirm` (confirm takes the schedule lock; expired → 409); `occupies_capacity()` makes an
+expired hold free its place at once in availability, booking, reschedule and walk-ins; worker jobs
+`appointment_hold_expiry` (1 min), `appointment_reminders` (5 min; day before from 18:00 tenant time, and 2 h before;
+not for appointments booked after the reminder was due) and `notification_variables_retention` (30 days). In-process
+booking lock removed; the SQLite booking concurrency test moved to PostgreSQL. Closes A-07 #1 and #5, A-05 #6.
+**Follow-ups:** (1) Reminder timing is one `.env` setting for all hospitals → per-tenant column if hospitals differ.
+(2) Both reminders share `appt_reminder`. (3) Nothing sets `confirmed` yet (reply buttons, A-12). (4) Public hold
+flow for the website is A-24.
 
 ### [ ] A-05b Vendor-neutral patient messaging — week 4 — depends A-05, A-08; before A-12 and the pilot (G3)
 **Decision (2 Dec):** each hospital has its own messaging account and may use a different vendor (MSG91, Twilio, …);
