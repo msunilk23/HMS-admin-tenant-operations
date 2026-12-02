@@ -331,7 +331,7 @@ otherwise); MSG91 webhook limit 600/min per IP, fails open.
 `authStore.test.ts`), so `npm run build` likely fails → small fix. (2) Reception issue dialog has no page test (helper
 tested only). (3) "Undo no-show" uses `window.prompt` for the reason → proper dialog when the page is next touched.
 
-### [ ] A-10b Frontend build fix and go-live runbook — week 3 — follow-up to A-10a
+### [x] A-10b Frontend build fix and go-live runbook — week 3 — follow-up to A-10a
 **Goal:** `npm run build` works again on main; all go-live setup steps collected in one document (agreed 2 Dec).
 **Scope:**
 - Fix the TypeScript errors that stop `npm run build` (`tsc -b`): zod 4 removed `required_error`
@@ -341,6 +341,10 @@ tested only). (3) "Undo no-show" uses `window.prompt` for the reason → proper 
   routes, webhook, templates, slug), data setup (schedules, overflow), checks after go-live, known limitations.
 **Acceptance criteria:** `npm run build`, `type-check`, lint and unit tests green; runbook covers every open
 ops/setup follow-up in this backlog.
+**Done (#30):** `npm run build`, type-check, lint and unit tests green again; `docs/GO_LIVE_RUNBOOK.md` added (keep it
+current: each task that adds a setup step updates it). Closes A-10a #1.
+**Follow-ups:** (1) No systemd unit for the API in `infra/systemd/` (worker only). (2) CI (`task7-e2e.yml`) runs only
+on manual dispatch and its last runs failed → make it green and run it on pull requests before the pilot.
 
 ### [ ] A-11 Holds, confirmations and reminders — week 3 — depends A-05, A-07
 **Scope:** `hold` → `confirm` flow with `hold_expires_at` (default 5 min); worker releases expired holds;
