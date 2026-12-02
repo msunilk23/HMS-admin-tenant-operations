@@ -390,9 +390,20 @@ queues and does not change the Visit clinical state.
 
   | Credential | Channels | Notes |
   | --- | --- | --- |
-  | Staff **access** token (JWT) | any channel | Same validation as REST (user/tenant active, session version, forced logout). Its tenant must equal the URL tenant. Refresh tokens are refused. |
+  | Staff **access** token (JWT) | the channels of the user's role (below) | Same validation as REST (user/tenant active, session version, forced logout). Its tenant must equal the URL tenant. Refresh tokens are refused. |
   | Kiosk device credential `hmsk_…` | only the device's `allowed_channels` (`pos:payment`, `queue:update`) | Per device, revocable; must belong to the URL tenant. |
   | Tenant display token | `queue:update` only | PII-free TV display boards; rotate with `POST /api/v1/tenants/display-token/rotate`. |
+
+  Staff channels by role (`STAFF_CHANNEL_ROLES` in `app/websocket/manager.py`; the frontend skips the others):
+
+  | Channel | Staff roles |
+  | --- | --- |
+  | `queue:update`, `appointment:update` | hospital_admin, receptionist, nurse, doctor, operations_manager |
+  | `visit:update` | the above + billing_officer, pharmacist, lab_technician |
+  | `pharmacy:update` | hospital_admin, pharmacist, nurse |
+  | `lab:update` | hospital_admin, lab_technician, doctor |
+  | `indent:update` | hospital_admin, receptionist, nurse, doctor, pharmacist, lab_technician, store_manager, operations_manager |
+  | `pos:payment` | hospital_admin, receptionist, billing_officer |
 
   The old shared `token=kiosk` is refused on every channel. Refused handshakes close with
   `4001` (unknown credential), `4003` (credential not valid for this tenant or channel),

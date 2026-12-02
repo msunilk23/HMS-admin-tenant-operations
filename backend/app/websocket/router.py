@@ -12,7 +12,8 @@ Accepted credentials (A-01), checked in this order:
      granted (``pos:payment`` and/or ``queue:update``).
   2. Staff access token (JWT) — validated exactly like REST requests
      (``get_current_user``: access type only, user/tenant active, session version,
-     forced logout) and bound to the tenant in the URL. Refresh tokens are refused.
+     forced logout), bound to the tenant in the URL, and limited to the channels
+     of the user's role (``STAFF_CHANNEL_ROLES``). Refresh tokens are refused.
   3. Tenant display token — ``queue:update`` only (PII-free TV display boards);
      per-tenant, rotatable by hospital_admin (see app.api.v1.tenants), never
      accepted by any REST endpoint.
@@ -27,7 +28,7 @@ from sqlalchemy import select
 
 from app.core.security import decode_token
 from app.services.kiosk_devices import is_kiosk_credential, kiosk_device_allows
-from app.websocket.manager import ALLOWED_EVENT_CHANNELS, ws_manager
+from app.websocket.manager import ALLOWED_EVENT_CHANNELS, STAFF_CHANNEL_ROLES, ws_manager
 
 ws_router = APIRouter()
 
@@ -42,8 +43,8 @@ _CLOSE_BAD_TENANT = 4005
 _DISPLAY_CHANNEL = "queue:update"
 
 
-async def _staff_token_allows(token: str, tenant_schema: str) -> bool:
-    """Validate a staff JWT with the same checks as REST and bind it to the tenant."""
+async def _staff_token_allows(token: str, tenant_schema: str, channel: str) -> bool:
+    """Validate a staff JWT with the same checks as REST, bind it to the tenant and to its role's channels."""
     from app.core.dependencies import get_current_user
     from app.db.engine import AsyncSessionLocal
 
@@ -54,7 +55,9 @@ async def _staff_token_allows(token: str, tenant_schema: str) -> bool:
             )
         except HTTPException:
             return False
-    return bool(payload.get("tenant_schema")) and payload.get("tenant_schema") == tenant_schema
+    if not payload.get("tenant_schema") or payload.get("tenant_schema") != tenant_schema:
+        return False
+    return payload.get("role") in STAFF_CHANNEL_ROLES.get(channel, frozenset())
 
 
 def _looks_like_jwt(token: str) -> bool:
@@ -102,7 +105,7 @@ async def websocket_endpoint(
         allowed = await kiosk_device_allows(tenant_schema, token, channel)
         close_code = _CLOSE_FORBIDDEN
     elif _looks_like_jwt(token):
-        allowed = await _staff_token_allows(token, tenant_schema)
+        allowed = await _staff_token_allows(token, tenant_schema, channel)
         close_code = _CLOSE_FORBIDDEN
     else:
         stored_display_token = (

@@ -29,6 +29,22 @@ ALLOWED_EVENT_CHANNELS = frozenset({
     "indent:update",
 })
 
+# Staff roles allowed on each channel, mirroring who may read that data over REST. Events are mostly ids and
+# statuses, but they still reveal activity; ``pos:payment`` carries payment amounts and order ids.
+# Kiosk devices and the display token have their own, narrower rules (see app.websocket.router).
+_FRONT_DESK = {"hospital_admin", "receptionist", "nurse", "doctor", "operations_manager"}
+STAFF_CHANNEL_ROLES: dict[str, frozenset[str]] = {
+    "queue:update": frozenset(_FRONT_DESK),
+    "appointment:update": frozenset(_FRONT_DESK),
+    "visit:update": frozenset(_FRONT_DESK | {"billing_officer", "pharmacist", "lab_technician"}),
+    "pharmacy:update": frozenset({"hospital_admin", "pharmacist", "nurse"}),
+    "lab:update": frozenset({"hospital_admin", "lab_technician", "doctor"}),
+    "indent:update": frozenset({"hospital_admin", "receptionist", "nurse", "doctor", "pharmacist", "lab_technician",
+                                "store_manager", "operations_manager"}),
+    "pos:payment": frozenset({"hospital_admin", "receptionist", "billing_officer"}),
+}
+assert set(STAFF_CHANNEL_ROLES) == ALLOWED_EVENT_CHANNELS
+
 
 class WebSocketManager:
     def __init__(self):

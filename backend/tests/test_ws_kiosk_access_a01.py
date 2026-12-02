@@ -28,6 +28,8 @@ PASSWORD = "Passw0rd!"
 SCHEMA_A = f"a01_ws_a_{uuid.uuid4().hex[:6]}"
 SCHEMA_B = f"a01_ws_b_{uuid.uuid4().hex[:6]}"
 KIOSK_URL = "/api/v1/tenants/kiosk-devices"
+ROLES = ("hospital_admin", "receptionist", "nurse", "doctor", "pharmacist", "lab_technician", "billing_officer",
+         "store_manager", "operations_manager")
 
 
 async def _provision() -> dict:
@@ -54,8 +56,8 @@ async def _provision() -> dict:
                 {"id": tenant_id, "s": schema, "email": f"{schema}@example.test",
                  "dt": ids[schema]["display_token"]},
             )
-            for role in ("hospital_admin", "receptionist"):
-                username = f"{role[:5]}_{schema}"
+            for role in ROLES:
+                username = f"{role[:9]}_{schema}"
                 await conn.execute(
                     text(
                         """
@@ -120,7 +122,7 @@ def env():
         with TestClient(app) as client:
             tokens = {}
             for schema in (SCHEMA_A, SCHEMA_B):
-                for role in ("hospital_admin", "receptionist"):
+                for role in ROLES:
                     resp = client.post("/api/v1/auth/login",
                                        json={"login_id": ids[schema][role], "password": PASSWORD})
                     assert resp.status_code == 200, resp.text
@@ -289,6 +291,30 @@ def test_access_token_for_another_tenant_is_refused(env, channel):
 
 
 # ── Display token (regression) ───────────────────────────────────────────────
+
+# ── Staff channels are filtered by role ──────────────────────────────────────
+
+def test_every_channel_has_a_staff_role_list():
+    from app.websocket.manager import STAFF_CHANNEL_ROLES
+    assert set(STAFF_CHANNEL_ROLES) == set(ALLOWED_EVENT_CHANNELS)
+
+
+def test_payments_channel_is_only_for_front_desk_and_billing():
+    from app.websocket.manager import STAFF_CHANNEL_ROLES
+    assert STAFF_CHANNEL_ROLES["pos:payment"] == {"hospital_admin", "receptionist", "billing_officer"}
+
+
+@pytest.mark.parametrize("role", ROLES)
+@pytest.mark.parametrize("channel", sorted(ALLOWED_EVENT_CHANNELS))
+def test_staff_token_reaches_only_the_channels_of_its_role(env, role, channel):
+    from app.websocket.manager import STAFF_CHANNEL_ROLES
+    token = env["tokens"][(SCHEMA_A, role)]["access_token"]
+    code = _ws(env["client"], SCHEMA_A, channel, token)
+    if role in STAFF_CHANNEL_ROLES[channel]:
+        assert code is None
+    else:
+        assert code == 4003
+
 
 def test_display_token_still_limited_to_queue_update(env):
     display = env["ids"][SCHEMA_A]["display_token"]

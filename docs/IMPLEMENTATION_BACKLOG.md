@@ -430,8 +430,8 @@ visible), manages doctor schedules & slots, doctor disruptions, nurse roster and
 returns no revenue/invoice figures for the role; migration 0107 grants view-only pharmacy stock and purchasing
 permissions; screens opened by the role hide their action buttons and show a "View only" note; Queue never loads
 invoices for it. Staff Users can create the role.
-**Follow-ups:** (1) WebSocket channels are not role-filtered: any staff token of the tenant can subscribe to any
-channel, including `pos:payment` (pre-existing, all roles). (2) Recall detail lists affected patients/dispensings
+**Follow-ups:** (1) ~~WebSocket channels are not role-filtered~~ — fixed on main: staff tokens reach only their
+role's channels (`STAFF_CHANNEL_ROLES`; `pos:payment` = hospital_admin, receptionist, billing_officer). (2) Recall detail lists affected patients/dispensings
 (patient-safety list) under `PHARMACY_RECALL_VIEW`, which the role has. (3) No lab or pharmacy dispensing screen
 for the role (results and prescriptions are clinical); it sees lab and pharmacy workload as dashboard counts.
 (4) Goods Receipts shows the list only for the role (receipt detail sits in the receive form).

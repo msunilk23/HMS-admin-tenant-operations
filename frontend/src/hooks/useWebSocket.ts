@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react'
 import { useAuthStore } from '@/features/auth/authStore'
+import { canSubscribe } from './wsChannels'
 
 type MessageHandler = (data: unknown) => void
 
@@ -80,6 +81,7 @@ function closeIfIdle(key: string) {
  * Connects to /ws/{tenantSchema}/{channel}?token=<jwt>.
  * All components subscribing to the same channel share a single WebSocket.
  * Auto-reconnects with a fixed delay on unexpected close.
+ * Does nothing for a channel the user's role may not use (the server would refuse it).
  */
 export function useWebSocket(channel: string, onMessage: MessageHandler) {
   const { accessToken, user } = useAuthStore()
@@ -90,6 +92,7 @@ export function useWebSocket(channel: string, onMessage: MessageHandler) {
 
   useEffect(() => {
     if (!accessToken || !user?.tenantSchema) return
+    if (!canSubscribe(user.role, channel)) return
 
     const protocol = window.location.protocol === 'https:' ? 'wss' : 'ws'
     const url = `${protocol}://${window.location.host}/ws/${user.tenantSchema}/${channel}?token=${accessToken}`
@@ -108,7 +111,7 @@ export function useWebSocket(channel: string, onMessage: MessageHandler) {
       // Delay idle-close slightly so a page transition doesn't thrash the socket
       setTimeout(() => closeIfIdle(key), 500)
     }
-  }, [accessToken, user?.tenantSchema, channel])
+  }, [accessToken, user?.tenantSchema, user?.role, channel])
   // NOTE: onMessage is intentionally excluded — we read it via ref instead
 }
 
