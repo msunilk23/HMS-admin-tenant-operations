@@ -36,6 +36,25 @@ class TemplateKey:
 # Filled in by the worker at send time, never stored.
 DOCUMENT_LINK_VARIABLE = "document_link"
 
+_APPOINTMENT_VARIABLES = ["patient_name", "hospital_name", "appointment_date", "appointment_time", "doctor_name"]
+
+# A-05b: what each template key HMS sends needs from a registered template
+# (key: description, variables, channels). Doctor-delayed/unavailable are added with A-12.
+TEMPLATE_KEYS: dict[str, tuple[str, list[str], list[str]]] = {
+    TemplateKey.APPT_CONFIRMED: ("Appointment booked or hold confirmed", _APPOINTMENT_VARIABLES, ["whatsapp", "sms"]),
+    TemplateKey.APPT_RESCHEDULED: ("Appointment moved (new time)", _APPOINTMENT_VARIABLES, ["whatsapp", "sms"]),
+    TemplateKey.APPT_CANCELLED: ("Appointment cancelled", _APPOINTMENT_VARIABLES, ["whatsapp", "sms"]),
+    TemplateKey.APPT_REMINDER: ("Reminder the day before and 2 hours before", _APPOINTMENT_VARIABLES,
+                                ["whatsapp", "sms"]),
+    TemplateKey.PATIENT_WELCOME: ("New patient registered", ["patient_name", "hospital_name", "uhid"],
+                                  ["whatsapp", "sms"]),
+    TemplateKey.PRESCRIPTION_READY: ("Prescription PDF link after the consultation",
+                                     ["patient_name", "hospital_name", "doctor_name", DOCUMENT_LINK_VARIABLE],
+                                     ["whatsapp", "sms"]),
+    TemplateKey.OTP: ("Patient sign-in code (vendors without their own OTP service, e.g. Twilio)",
+                      ["otp", "expiry_minutes"], ["sms"]),
+}
+
 DEFAULT_CHANNELS: tuple[str, ...] = (NotificationChannel.WHATSAPP.value, NotificationChannel.SMS.value)
 _CHANNELS = {c.value for c in NotificationChannel}
 

@@ -34,6 +34,7 @@ import {
   ClipboardCheck,
   Settings,
   Settings2,
+  MessageSquare,
   ShoppingCart,
   ShoppingBasket,
   PackagePlus,
@@ -266,6 +267,7 @@ export const NAV_TREE: NavEntry[] = [
         items: [
           { kind: 'link', id: 'branding', label: 'Logo & Colors', to: '/admin/branding', icon: Palette, roles: ADMIN },
           { kind: 'link', id: 'integrations', label: 'Integrations', to: '/admin/integrations', icon: Settings2, roles: ADMIN },
+          { kind: 'link', id: 'message-templates', label: 'Message Templates', to: '/admin/message-templates', icon: MessageSquare, roles: ADMIN },
         ],
       },
     ],

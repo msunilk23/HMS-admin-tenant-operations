@@ -107,6 +107,12 @@ async def _apply_status(session: AsyncSession, message_id: str, raw_status: str,
     return True
 
 
+async def apply_status_report(session: AsyncSession, message_id: str, raw_status: str) -> bool:
+    """A-05b: apply one vendor delivery status (e.g. Twilio's ``MessageStatus``) to the notification whose
+    ``provider_message_id`` is ``message_id``. Same forward-only rules as the MSG91 reports."""
+    return await _apply_status(session, message_id, raw_status, datetime.now(timezone.utc))
+
+
 async def apply_msg91_reports(session: AsyncSession, items: list[Any]) -> int:
     """Apply each report in ``items`` within ``session`` (caller commits). Returns how many changed something."""
     now = datetime.now(timezone.utc)

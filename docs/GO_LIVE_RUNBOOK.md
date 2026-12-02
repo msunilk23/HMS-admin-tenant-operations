@@ -52,7 +52,22 @@ The request formats follow MSG91's documentation and have **not** been tried aga
 
 ## 4. Per-tenant setup (each hospital)
 
-**MSG91 connection** (Admin → Integrations; API `POST /api/v1/integrations/connections`, secrets via
+**Messaging vendor.** Each hospital uses its own account with **MSG91 or Twilio** (A-05b); the hospital admin
+enters the details. Choose one vendor per channel (SMS, WhatsApp) under Admin → Integrations → communication routes,
+then register that vendor's templates (Admin → Message Templates).
+
+**Twilio connection** (if Twilio is the vendor for a channel):
+
+- [ ] Account SID, API key SID and **API key secret**; **auth token** (verifies delivery-status callbacks).
+- [ ] SMS: sender phone number or messaging service SID (DLT registration for India is done in Twilio).
+- [ ] WhatsApp: `whatsapp_sender` (the approved WhatsApp number).
+- [ ] `PUBLIC_BASE_URL` set — HMS sends the status-callback URL
+      `https://<host>/api/v1/integrations/webhooks/twilio/<integration_endpoint_id>` with every message.
+- [ ] Content templates approved in Twilio; register each with its Content SID (`HX…`). Put the variables in the
+      order the Twilio template numbers them; a WhatsApp media template takes the document link as its last variable.
+- [ ] An **`otp`** SMS template (variables `otp`, `expiry_minutes`) — Twilio has no OTP service in HMS.
+
+**MSG91 connection** (if MSG91 is the vendor; Admin → Integrations; API `POST /api/v1/integrations/connections`, secrets via
 `POST /api/v1/integrations/connections/msg91/secret`, then `.../test` and `.../enable`):
 
 - [ ] Auth key (secret), **OTP template id** (patient sign-in), SMS flow template id.
@@ -62,8 +77,9 @@ The request formats follow MSG91's documentation and have **not** been tried aga
       `https://<host>/api/v1/integrations/webhooks/msg91/<integration_endpoint_id>` with header
       `X-HMS-Webhook-Secret: <webhook_secret>`.
 
-**Message templates** (`POST /api/v1/notification-templates`, hospital admin; there is no admin screen yet —
-A-05 #15). Register each key for `whatsapp` (template name) and `sms` (flow id), variables in template order:
+**Message templates** (Admin → Message Templates, or `POST /api/v1/notification-templates`). Register each key for
+the vendor of each channel — MSG91: WhatsApp template name / SMS flow id; Twilio: Content SID — variables in template
+order:
 
 | template_key | variables | used by |
 | --- | --- | --- |

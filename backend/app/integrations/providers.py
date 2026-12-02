@@ -93,7 +93,7 @@ class CloudinaryProvider:
 
 
 PROVIDER_CONFIGS: dict[str, ProviderConfig] = {
-    "twilio": ProviderConfig("twilio", "Twilio", "communication", "twilio", ("TEST", "LIVE"), (_field("account_sid", "Account SID", required=True), _field("api_key_sid", "API Key SID", required=True), _field("sender_phone_number", "Sender Phone Number", required=False), _field("messaging_service_sid", "Messaging Service SID", required=False), _field("region", "Region", required=False)), (_field("api_key_secret", "API Key Secret", required=True), _field("auth_token", "Auth Token", required=False)), True, True, 1, supported_channels=("SMS", "WHATSAPP")),
+    "twilio": ProviderConfig("twilio", "Twilio", "communication", "twilio", ("TEST", "LIVE"), (_field("account_sid", "Account SID", required=True), _field("api_key_sid", "API Key SID", required=True), _field("sender_phone_number", "Sender Phone Number", required=False), _field("messaging_service_sid", "Messaging Service SID", required=False), _field("whatsapp_sender", "WhatsApp Sender Number", required=False), _field("region", "Region", required=False)), (_field("api_key_secret", "API Key Secret", required=True), _field("auth_token", "Auth Token", required=False)), True, True, 1, supported_channels=("SMS", "WHATSAPP")),
     "msg91": ProviderConfig("msg91", "MSG91", "communication", "msg91", ("TEST", "LIVE"), (_field("otp_template_id", "OTP Template ID", required=True, masked=False), _field("sms_template_id", "SMS Flow Template ID", required=True, masked=False), _field("whatsapp_integrated_number", "WhatsApp Integrated Number", required=False, masked=False)), (_field("auth_key", "Auth Key", required=True), _field("webhook_secret", "Webhook Secret", required=False)), False, True, 1, supported_channels=("SMS", "WHATSAPP")),
     "razorpay": ProviderConfig("razorpay", "Razorpay", "payment", "razorpay", ("TEST", "LIVE"), (_field("key_id", "Key ID", required=True),), (_field("key_secret", "Key Secret", required=True), _field("webhook_secret", "Webhook Secret", required=True)), True, True, 1),
     "cloudinary": ProviderConfig("cloudinary", "Cloudinary", "document_storage", "cloudinary", ("TEST", "LIVE"), (_field("cloud_name", "Cloud Name", required=True), _field("api_key", "API Key", required=True), _field("tenant_folder", "Tenant Folder", required=True)), (_field("api_secret", "API Secret", required=True),), True, False, 1),
@@ -147,6 +147,9 @@ def public_provider_catalogue() -> list[dict[str, Any]]:
 def get_provider_adapter(provider: str, **configuration: Any) -> Any:
     normalized = get_provider_config(provider).adapter_key
     if normalized == "twilio":
+        if configuration:                       # A-05b: real messaging adapter
+            from app.integrations.twilio import TwilioMessagingProvider
+            return TwilioMessagingProvider(**configuration)
         return TwilioProvider()
     if normalized == "msg91":
         return MSG91Provider(**configuration)

@@ -9,13 +9,14 @@ from typing import Any
 import httpx
 
 from app.core.sms import _normalise_phone
+from app.integrations.messaging import MessagingError, MessagingTimeoutError
 
 
-class MSG91Error(RuntimeError):
+class MSG91Error(MessagingError):
     """Safe provider error that never includes credentials, OTPs, or response bodies."""
 
 
-class MSG91TimeoutError(MSG91Error):
+class MSG91TimeoutError(MSG91Error, MessagingTimeoutError):
     """MSG91 did not respond within the configured request timeout."""
 
 
@@ -40,7 +41,34 @@ class _MSG91RequestLogFilter(logging.Filter):
 logging.getLogger("httpx").addFilter(_MSG91RequestLogFilter())
 
 
-class MSG91Provider:
+class Msg91TemplateSending:
+    """A-05b: the vendor-neutral ``send_template`` on top of MSG91's WhatsApp and SMS-flow APIs.
+
+    WhatsApp: ``template_ref`` is the approved template name; values fill the body in order, the quick-reply
+    payloads and a document header are set per message. SMS: ``template_ref`` is the flow id; values become
+    ``var1..varN``.
+    """
+    provider_name = "msg91"
+
+    async def send_template(self, *, channel: str, to: str, template_ref: str, language: str,
+                            values: Sequence[str], button_payloads: Sequence[str] = (),
+                            document_url: str | None = None, document_filename: str | None = None) -> dict[str, Any]:
+        if channel == "whatsapp":
+            result = await self.send_whatsapp_template(
+                to=to, template_name=template_ref, language=language, body_values=list(values),
+                button_payloads=list(button_payloads), document_url=document_url,
+                document_filename=document_filename,
+            )
+        elif channel == "sms":
+            result = await self.send_sms(to=to, template_id=template_ref,
+                                         variables={f"var{i}": v for i, v in enumerate(values, start=1)})
+        else:
+            raise ValueError(f"Unsupported channel: {channel}")
+        request_id = result.get("request_id") if isinstance(result, dict) else None
+        return {"message_id": str(request_id)} if request_id is not None else {}
+
+
+class MSG91Provider(Msg91TemplateSending):
     provider_name = "msg91"
     BASE_URL = "https://control.msg91.com/api/v5"
 

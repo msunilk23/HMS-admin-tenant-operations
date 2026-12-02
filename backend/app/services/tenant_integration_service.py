@@ -9,6 +9,7 @@ import httpx
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.secret_store import SecretStore, get_secret_store
 from app.integrations.msg91 import MSG91Provider
 from app.integrations.providers import PROVIDER_CONFIGS, get_provider_adapter, get_provider_config, validate_provider_configuration
@@ -470,6 +471,90 @@ async def get_msg91_provider(
         client=http_client,
         whatsapp_integrated_number=whatsapp_number,
     )
+
+
+async def get_messaging_provider(
+    *,
+    session: AsyncSession,
+    tenant_id: uuid.UUID,
+    channel: str,
+    http_client: httpx.AsyncClient | None = None,
+):
+    """A-05b: the messaging adapter of the vendor the tenant selected for ``channel`` (SMS or WHATSAPP)."""
+    channel = channel.upper()
+    route = await session.scalar(
+        select(TenantCommunicationRoute).where(
+            TenantCommunicationRoute.tenant_id == tenant_id,
+            TenantCommunicationRoute.channel == channel,
+        )
+    )
+    if route is None:
+        raise ValueError(f"{channel} provider is not configured for this tenant")
+    if route.provider == "msg91":
+        return await get_msg91_provider(session=session, tenant_id=tenant_id, channel=channel, http_client=http_client)
+    if route.provider == "twilio":
+        return await _twilio_provider(session=session, tenant_id=tenant_id, route=route, http_client=http_client)
+    raise ValueError(f"Messaging through {route.provider} is not supported")
+
+
+async def _twilio_provider(*, session: AsyncSession, tenant_id: uuid.UUID, route, http_client):
+    connection = await session.scalar(
+        select(TenantProviderConnection).where(
+            TenantProviderConnection.tenant_id == tenant_id,
+            TenantProviderConnection.provider == "twilio",
+            TenantProviderConnection.capability == "communication",
+            TenantProviderConnection.environment == route.environment,
+            TenantProviderConnection.status.in_(("TEST", "LIVE")),
+        )
+    )
+    if connection is None:
+        raise ValueError("The tenant Twilio connection is not enabled")
+    secrets = _secret_values(await get_persisted_secret(
+        session=session, tenant_id=tenant_id, provider="twilio", capability="communication",
+        environment=connection.environment, credential_version=connection.credential_version,
+    ))
+    public = connection.public_configuration or {}
+    account_sid = str(public.get("account_sid", "")).strip()
+    api_key_sid = str(public.get("api_key_sid", "")).strip()
+    api_key_secret = str(secrets.get("api_key_secret", "")).strip()
+    if not (account_sid and api_key_sid and api_key_secret):
+        raise ValueError("The tenant Twilio credentials are not configured")
+    sms_from = str(public.get("sender_phone_number", "")).strip() or None
+    service_sid = str(public.get("messaging_service_sid", "")).strip() or None
+    whatsapp_from = str(public.get("whatsapp_sender", "")).strip() or None
+    if route.channel == "WHATSAPP" and not whatsapp_from:
+        raise ValueError("The tenant Twilio WhatsApp sender is not configured")
+    if route.channel == "SMS" and not (sms_from or service_sid):
+        raise ValueError("The tenant Twilio sender phone number or messaging service is not configured")
+    callback = None
+    if settings.PUBLIC_BASE_URL and getattr(connection, "endpoint_id", None):
+        callback = f"{settings.PUBLIC_BASE_URL.rstrip('/')}/api/v1/integrations/webhooks/twilio/{connection.endpoint_id}"
+    return get_provider_adapter(
+        "twilio", account_sid=account_sid, api_key_sid=api_key_sid, api_key_secret=api_key_secret,
+        sms_from=sms_from, messaging_service_sid=service_sid, whatsapp_from=whatsapp_from,
+        status_callback_url=callback, client=http_client,
+    )
+
+
+def _secret_values(payload: str) -> dict:
+    try:
+        values = json.loads(payload)
+    except json.JSONDecodeError:
+        return {}
+    return values if isinstance(values, dict) else {}
+
+
+async def get_twilio_auth_token(*, session: AsyncSession, connection: TenantProviderConnection) -> str | None:
+    """The Twilio connection's auth token (verifies status-callback signatures), or None."""
+    try:
+        payload = await get_persisted_secret(
+            session=session, tenant_id=connection.tenant_id, provider="twilio", capability="communication",
+            environment=connection.environment, credential_version=connection.credential_version,
+        )
+    except KeyError:
+        return None
+    token = str(_secret_values(payload).get("auth_token", "")).strip()
+    return token or None
 
 
 async def get_msg91_webhook_secret(*, session: AsyncSession, connection: TenantProviderConnection) -> str | None:
