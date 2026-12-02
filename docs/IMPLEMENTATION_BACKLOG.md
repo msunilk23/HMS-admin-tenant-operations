@@ -349,8 +349,32 @@ on manual dispatch and its last runs failed → make it green and run it on pull
 ### [ ] A-11 Holds, confirmations and reminders — week 3 — depends A-05, A-07
 **Scope:** `hold` → `confirm` flow with `hold_expires_at` (default 5 min); worker releases expired holds;
 reminders day before (configurable time) and 2 h before; no reminder for cancelled/checked-in.
+Also (decided 2 Dec): remove the in-process `asyncio.Lock` from booking (A-07 #5; the PostgreSQL row lock stays);
+worker job clears `notifications.variables` **30 days** after a notification is sent or failed (template key,
+status and timestamps kept for audit) (A-05 #6, data minimisation).
 **Acceptance criteria:** held slot unavailable to others until expiry; expired hold frees capacity;
-reminders scheduled and skipped correctly.
+reminders scheduled and skipped correctly; variables cleared after 30 days and not before.
+
+### [ ] A-05b Vendor-neutral patient messaging — week 4 — depends A-05, A-08; before A-12 and the pilot (G3)
+**Decision (2 Dec):** each hospital has its own messaging account and may use a different vendor (MSG91, Twilio, …);
+the hospital admin enters the account details and templates. Other vendors are added later as enhancements.
+**Context:** vendor credentials per hospital (Integrations admin) and the vendor per channel (communication routes)
+already exist; patient-message delivery, OTP and delivery reports are MSG91-only, and templates store
+MSG91-specific ids (`msg91_template_id`, `whatsapp_template_name`).
+**Scope:**
+- Templates per vendor: `notification_templates` records the vendor and that vendor's template reference (plus the
+  DLT template id for Indian SMS); migrate existing MSG91 rows.
+- A provider interface for template messages (WhatsApp, SMS) and OTP; adapters for MSG91 (existing code) and Twilio
+  (async — no synchronous Twilio client in async code). Delivery uses the vendor selected for the channel.
+- Patient OTP sent through the SMS channel's vendor.
+- Delivery-status webhook for Twilio (signature-verified), alongside MSG91's.
+- Template admin screens (frontend): list, create, edit, deactivate per vendor and channel, showing the variables each
+  template key needs (A-05 #15).
+- Update `docs/GO_LIVE_RUNBOOK.md` (per-vendor setup).
+**Out of scope:** vendors other than MSG91 and Twilio; staff credential messages.
+**Acceptance criteria:** the same notification is sent via MSG91 or Twilio depending on the tenant's route (mocked
+providers); OTP via either vendor; Twilio status webhook updates status and rejects a bad signature; templates
+managed from the UI; existing MSG91 templates keep working after the migration.
 
 ### [ ] A-12 Doctor disruption handling — week 4 — depends A-10
 **Scope:**
@@ -398,7 +422,12 @@ variance and remarks; day-end report per facility; reopen requires admin.
 vitals text where structured; banner on nurse, doctor, pharmacy screens. Follow-up: per-doctor free
 follow-up window (days, count); check-in applies it automatically; "book follow-up" from consultation using
 `follow_up_date`.
-**Acceptance criteria:** banner data exposed on visit APIs; free follow-up applied within window only.
+Also (decided 2 Dec, A-05 #11): the patient prescription PDF carries the full consultation — diagnosis, advice,
+follow-up date, lab tests ordered, allergies, history, examination findings and vitals — captured in the snapshot at
+consultation completion (`consultation_completion._document_snapshot`, `prescription_pdf_service`). A per-hospital
+setting hides the diagnosis on the copy sent to the patient (WhatsApp link).
+**Acceptance criteria:** banner data exposed on visit APIs; free follow-up applied within window only; PDF shows
+the new sections; diagnosis hidden on the patient copy when the hospital turns it off.
 
 ### [ ] A-18 Referrals — week 6 — depends A-17
 **Scope:** internal referral/cross-consult creates a linked appointment (same day or later) with referral note;

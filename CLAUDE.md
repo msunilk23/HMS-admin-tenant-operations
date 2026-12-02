@@ -8,7 +8,8 @@ the working rules for the current programme of work. Where the two disagree, thi
 ## Current programme
 
 - Plan and task list: `docs/IMPLEMENTATION_BACKLOG.md`. Task IDs are `A-xx` (HMS) and `B-xx` (home service).
-- Architecture decisions: outbox + worker for all side effects, MSG91 for all patient messages,
+- Architecture decisions: outbox + worker for all side effects, patient messages through the hospital's configured
+  vendor (MSG91, Twilio, …; each hospital has its own account),
   a separate public/field API group for website and mobile apps, appointments as the single booking
   record for OPD, walk-in, web, app and home visits.
 - **Implement only the task ID you were given.** Do not start the next task. Do not "fix while you're
@@ -85,7 +86,7 @@ without them.
   Never call MSG91, Zoho, or other external APIs directly from a request handler.
 - **No blocking I/O in async handlers.** No synchronous HTTP clients (e.g. the Twilio client) inside
   `async def` routes.
-- **Patient messages use MSG91 templates** from the template registry (task A-05). Never build free-text
+- **Patient messages use the hospital's registered vendor templates** from the template registry (A-05, A-05b). Never build free-text
   message bodies for patients.
 - **Public and field APIs are separate.** Website and mobile apps call `/api/public/v1/...` and
   `/api/field/v1/...` with patient or field-staff tokens. They must never be able to call `/api/v1` staff
