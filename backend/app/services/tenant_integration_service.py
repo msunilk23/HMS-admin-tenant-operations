@@ -115,6 +115,7 @@ async def set_communication_route(
     )
     if credential is None:
         raise ValueError("The selected provider connection has no current credentials")
+    _check_channel_sender(provider_key, channel_key, getattr(connection, "public_configuration", None) or {})
 
     route = await session.scalar(
         select(TenantCommunicationRoute).where(
@@ -146,6 +147,19 @@ async def set_communication_route(
     )
     await session.commit()
     return {"channel": channel_key, "provider": provider_key, "environment": environment_key}
+
+
+def _check_channel_sender(provider: str, channel: str, public: dict) -> None:
+    """A route needs the connection's sender for that channel, so a gap shows when the route is chosen,
+    not when the first patient message fails."""
+    def has(key: str) -> bool:
+        return bool(str(public.get(key, "")).strip())
+    if provider == "twilio" and channel == "WHATSAPP" and not has("whatsapp_sender"):
+        raise ValueError("Add a WhatsApp Sender Number to this Twilio connection before using it for WhatsApp")
+    if provider == "twilio" and channel == "SMS" and not (has("sender_phone_number") or has("messaging_service_sid")):
+        raise ValueError("Add an SMS Sender Number or Messaging Service SID to this Twilio connection before using it for SMS")
+    if provider == "msg91" and channel == "WHATSAPP" and not has("whatsapp_integrated_number"):
+        raise ValueError("Add a WhatsApp Integrated Number to this MSG91 connection before using it for WhatsApp")
 
 
 async def clear_communication_route(
@@ -266,7 +280,11 @@ async def update_connection(*, session: AsyncSession, tenant_id: uuid.UUID, prov
             public_configuration=public_configuration,
             secrets={field.field_code: "configured" for field in PROVIDER_CONFIGS[record.provider].secret_fields},
         )
-        record.public_configuration = public_configuration
+        # Keep values of retired fields (no longer on the form) so older connections keep working.
+        legacy = PROVIDER_CONFIGS[record.provider].legacy_public_fields
+        kept = {key: value for key, value in (record.public_configuration or {}).items()
+                if key in legacy and key not in public_configuration}
+        record.public_configuration = {**public_configuration, **kept}
     await _audit_event(session=session, tenant_id=tenant_id, provider=record.provider, capability=record.capability, environment=record.environment, event_type="connection_updated", result="SUCCESS", metadata={"previous_status": previous_status, "new_status": record.status})
     await session.commit()
     return {"id": str(record.id), "provider": record.provider, "environment": record.environment, "connection_name": record.connection_name, "status": record.status}
@@ -455,10 +473,11 @@ async def get_msg91_provider(
         raise ValueError("The tenant MSG91 credential record is invalid")
     auth_key = str(secret_values.get("auth_key", "")).strip()
     public_configuration = connection.public_configuration or {}
-    otp_template_id = str(public_configuration.get("otp_template_id", "")).strip()
-    sms_template_id = str(public_configuration.get("sms_template_id", "")).strip()
-    if not auth_key or not otp_template_id or not sms_template_id:
-        raise ValueError("The tenant MSG91 credentials or SMS templates are not configured")
+    # Template ids now come from Message Templates; these retired connection values are only a fallback.
+    otp_template_id = str(public_configuration.get("otp_template_id", "")).strip() or None
+    sms_template_id = str(public_configuration.get("sms_template_id", "")).strip() or None
+    if not auth_key:
+        raise ValueError("The tenant MSG91 auth key is not configured")
     whatsapp_number = str(public_configuration.get("whatsapp_integrated_number", "")).strip() or None
     if channel == "WHATSAPP" and not whatsapp_number:
         raise ValueError("The tenant MSG91 WhatsApp integrated number is not configured")

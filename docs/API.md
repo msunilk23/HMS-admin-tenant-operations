@@ -98,7 +98,7 @@ Patient sign-in (`/api/public/v1/{tenant_slug}/auth/...`):
 
 - `POST otp/send` `{phone}` (10-digit Indian mobile; `+91`/`0` prefix allowed) → `202 {challenge_id, expires_in}`.
   The same answer whether or not the phone belongs to a patient. HMS generates the code, stores only an HMAC of it,
-  and the worker sends it with the tenant's MSG91 OTP template (`patient.otp_requested` outbox event; the payload
+  and the worker sends it through the tenant's SMS vendor and `otp` template (`patient.otp_requested` outbox event; the payload
   holds only the challenge id). The code is valid `OTP_TTL_SECONDS` (default 5 min).
 - `POST otp/verify` `{challenge_id, otp}` → `{access_token, refresh_token, token_type, expires_in, patients}`.
   `patients` lists everyone registered with that phone (`id`, `first_name`, `uhid`) so a family can choose; the
@@ -218,7 +218,15 @@ MSG91 or Twilio. Patient messages, OTP and delivery reports go through that vend
   use and the allowed channels (`otp` is SMS only, variables `otp`, `expiry_minutes`).
 - Delivery uses the template registered for the vendor of the channel's route; with none, the message is recorded as
   unsendable ("no active twilio template …"). A vendor timeout is never retried (it may have been sent).
-- Patient OTP: MSG91 uses its OTP service as before; Twilio sends the tenant's `otp` SMS template.
+- Patient OTP: MSG91 uses its OTP service with the tenant's MSG91 `otp` SMS template (its ref is the MSG91 OTP
+  template id), falling back to the `otp_template_id` an older connection holds; Twilio sends the tenant's `otp` SMS
+  template. With no template the code is not sent and the reason is recorded on the challenge.
+- Connections (`/api/v1/integrations/connections`) hold account, credential and sender details only. MSG91 no longer
+  asks for `otp_template_id` / `sms_template_id`, nor Twilio for `region`; values already saved are still accepted
+  and are kept when a connection is amended. The provider catalogue returns a `help` text for each field.
+- `PUT /api/v1/integrations/communication-routes/{channel}` → `422` when the connection lacks the sender for that
+  channel: Twilio WhatsApp needs `whatsapp_sender`; Twilio SMS needs `sender_phone_number` or
+  `messaging_service_sid`; MSG91 WhatsApp needs `whatsapp_integrated_number`.
 - `POST /api/v1/integrations/webhooks/twilio/{integration_endpoint_id}` — Twilio status callbacks (form-encoded).
   `X-Twilio-Signature` is checked with the connection's auth token over `PUBLIC_BASE_URL` + path (403 if missing or
   wrong); 404 unknown endpoint; per-IP rate limit (429). `MessageStatus` sent/delivered/read/failed/undelivered update

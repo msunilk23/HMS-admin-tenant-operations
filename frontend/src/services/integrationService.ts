@@ -1,6 +1,6 @@
 import apiClient from '@/services/apiClient'
 
-export interface ProviderField { field_code: string; label: string; required: boolean; masked?: boolean; write_only?: boolean; configured?: boolean }
+export interface ProviderField { field_code: string; label: string; required: boolean; masked?: boolean; write_only?: boolean; configured?: boolean; help?: string }
 export interface SupportedProvider {
   provider_code: string
   display_name: string

@@ -7,7 +7,7 @@ import { integrationService } from '@/services/integrationService'
 vi.mock('@/services/integrationService', () => ({ integrationService: {
   providers: vi.fn(), connections: vi.fn(), communicationRoutes: vi.fn(),
   setCommunicationRoute: vi.fn(), clearCommunicationRoute: vi.fn(),
-  create: vi.fn(), test: vi.fn(),
+  create: vi.fn(), test: vi.fn(), update: vi.fn(), rotateSecret: vi.fn(),
 } }))
 
 const providers = [
@@ -100,5 +100,34 @@ describe('IntegrationsAdminPage', () => {
     render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><IntegrationsAdminPage /></QueryClientProvider>)
     const option = await screen.findByRole('option', { name: 'MSG91 SMS · TEST (disabled, enable it below)' })
     expect((option as HTMLOptionElement).disabled).toBe(true)
+  })
+
+  it('shows field help and amends a connection with only current fields, keeping retired values', async () => {
+    const catalogue = [{
+      provider_code: 'msg91', display_name: 'MSG91', capability: 'communication', supported_channels: ['SMS', 'WHATSAPP'], supported_environments: ['TEST', 'LIVE'],
+      public_fields: [{ field_code: 'whatsapp_integrated_number', label: 'WhatsApp Integrated Number', required: false, help: 'Needed to use MSG91 for WhatsApp.' }],
+      secret_fields: [{ field_code: 'auth_key', label: 'Auth Key', required: true, write_only: true, configured: false, help: 'From the MSG91 dashboard.' }],
+      supports_connection_test: false, supports_webhooks: true,
+    }]
+    vi.mocked(integrationService.providers).mockResolvedValue(catalogue as never)
+    vi.mocked(integrationService.connections).mockResolvedValue([
+      { id: 'm', provider: 'msg91', capability: 'communication', environment: 'TEST', status: 'TEST', connection_name: 'MSG91', public_configuration: { otp_template_id: 'old-otp', whatsapp_integrated_number: '9198' }, credential_version: 1 },
+    ])
+    vi.mocked(integrationService.communicationRoutes).mockResolvedValue({ SMS: null, WHATSAPP: null })
+    vi.mocked(integrationService.update).mockResolvedValue({} as never)
+
+    render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><IntegrationsAdminPage /></QueryClientProvider>)
+    await screen.findByRole('option', { name: 'MSG91' })
+    fireEvent.change(screen.getByLabelText('Provider'), { target: { value: 'msg91' } })
+    expect(screen.getByText('From the MSG91 dashboard.')).toBeInTheDocument()
+    expect(screen.queryByLabelText(/OTP Template ID/)).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Amend' }))
+    expect(screen.getByLabelText('Edit whatsapp_integrated_number')).toHaveValue('9198')
+    expect(screen.queryByLabelText('Edit otp_template_id')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+    await waitFor(() => expect(integrationService.update).toHaveBeenCalledWith('msg91', expect.objectContaining({
+      public_configuration: { otp_template_id: 'old-otp', whatsapp_integrated_number: '9198' },
+    })))
   })
 })

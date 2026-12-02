@@ -67,8 +67,8 @@ class SecretStore:
 @pytest.mark.asyncio
 async def test_tenant_can_select_independent_enabled_provider_per_channel():
     tenant_id = uuid.uuid4()
-    msg91_connection = SimpleNamespace(credential_version=1)
-    twilio_connection = SimpleNamespace(credential_version=2)
+    msg91_connection = SimpleNamespace(credential_version=1, public_configuration={})
+    twilio_connection = SimpleNamespace(credential_version=2, public_configuration={"whatsapp_sender": "+14155550100"})
     session = Session(
         scalar_values=[
             msg91_connection, object(), None,
@@ -100,6 +100,34 @@ async def test_tenant_can_select_independent_enabled_provider_per_channel():
     ]
     assert session.commits == 2
     assert all(tenant_id in statement.compile().params.values() for statement in session.statements)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider, channel, public, message", [
+    ("twilio", "WHATSAPP", {"sender_phone_number": "+1"}, "WhatsApp Sender Number"),
+    ("twilio", "SMS", {"whatsapp_sender": "+1"}, "SMS Sender Number or Messaging Service SID"),
+    ("msg91", "WHATSAPP", {}, "WhatsApp Integrated Number"),
+])
+async def test_route_needs_the_connection_sender_for_that_channel(provider, channel, public, message):
+    session = Session(scalar_values=[SimpleNamespace(credential_version=1, public_configuration=public), object()])
+    with pytest.raises(ValueError, match=message):
+        await set_communication_route(session=session, tenant_id=uuid.uuid4(), channel=channel,
+                                      provider=provider, environment="TEST")
+    assert session.commits == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider, channel, public", [
+    ("twilio", "SMS", {"messaging_service_sid": "MG1"}),
+    ("twilio", "SMS", {"sender_phone_number": "+14155550100"}),
+    ("msg91", "SMS", {}),
+    ("msg91", "WHATSAPP", {"whatsapp_integrated_number": "919800000000"}),
+])
+async def test_route_accepted_when_the_sender_is_configured(provider, channel, public):
+    session = Session(scalar_values=[SimpleNamespace(credential_version=1, public_configuration=public), object(), None])
+    result = await set_communication_route(session=session, tenant_id=uuid.uuid4(), channel=channel,
+                                           provider=provider, environment="TEST")
+    assert result["provider"] == provider and session.commits == 1
 
 
 @pytest.mark.asyncio

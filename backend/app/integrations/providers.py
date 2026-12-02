@@ -35,6 +35,7 @@ class ProviderField:
     label: str
     required: bool
     masked: bool = True
+    help: str = ""
 
 
 @dataclass(frozen=True)
@@ -51,6 +52,8 @@ class ProviderConfig:
     credential_schema_version: int
     enabled_for_tenant_selection: bool = True
     supported_channels: tuple[str, ...] = ()
+    # Fields no longer asked for but still accepted (and kept) on connections saved before they were retired.
+    legacy_public_fields: tuple[str, ...] = ()
 
     @property
     def key(self) -> str:
@@ -61,8 +64,8 @@ class ProviderConfig:
         return self.display_name
 
 
-def _field(field_code: str, label: str, *, required: bool, masked: bool = True) -> ProviderField:
-    return ProviderField(field_code=field_code, label=label, required=required, masked=masked)
+def _field(field_code: str, label: str, *, required: bool, masked: bool = True, help: str = "") -> ProviderField:
+    return ProviderField(field_code=field_code, label=label, required=required, masked=masked, help=help)
 
 
 class TwilioProvider:
@@ -93,8 +96,41 @@ class CloudinaryProvider:
 
 
 PROVIDER_CONFIGS: dict[str, ProviderConfig] = {
-    "twilio": ProviderConfig("twilio", "Twilio", "communication", "twilio", ("TEST", "LIVE"), (_field("account_sid", "Account SID", required=True), _field("api_key_sid", "API Key SID", required=True), _field("sender_phone_number", "Sender Phone Number", required=False), _field("messaging_service_sid", "Messaging Service SID", required=False), _field("whatsapp_sender", "WhatsApp Sender Number", required=False), _field("region", "Region", required=False)), (_field("api_key_secret", "API Key Secret", required=True), _field("auth_token", "Auth Token", required=False)), True, True, 1, supported_channels=("SMS", "WHATSAPP")),
-    "msg91": ProviderConfig("msg91", "MSG91", "communication", "msg91", ("TEST", "LIVE"), (_field("otp_template_id", "OTP Template ID", required=True, masked=False), _field("sms_template_id", "SMS Flow Template ID", required=True, masked=False), _field("whatsapp_integrated_number", "WhatsApp Integrated Number", required=False, masked=False)), (_field("auth_key", "Auth Key", required=True), _field("webhook_secret", "Webhook Secret", required=False)), False, True, 1, supported_channels=("SMS", "WHATSAPP")),
+    # Connections hold account and sender details only. Message template ids (MSG91 flow ids, Twilio Content
+    # SIDs, the OTP template) live on the Message Templates page, per message.
+    "twilio": ProviderConfig(
+        "twilio", "Twilio", "communication", "twilio", ("TEST", "LIVE"),
+        (
+            _field("account_sid", "Account SID", required=True, help="From the Twilio console, starts with AC."),
+            _field("api_key_sid", "API Key SID", required=True, help="An API key created in the Twilio console, starts with SK."),
+            _field("sender_phone_number", "SMS Sender Number", required=False,
+                   help="Number that sends SMS. Needed to use Twilio for SMS, unless a Messaging Service SID is given."),
+            _field("messaging_service_sid", "Messaging Service SID", required=False,
+                   help="Optional instead of an SMS sender number, starts with MG."),
+            _field("whatsapp_sender", "WhatsApp Sender Number", required=False,
+                   help="Approved WhatsApp sender. Needed to use Twilio for WhatsApp."),
+        ),
+        (
+            _field("api_key_secret", "API Key Secret", required=True),
+            _field("auth_token", "Auth Token", required=False,
+                   help="Needed to receive delivery reports and patients' button replies (verifies Twilio's signature)."),
+        ),
+        True, True, 1, supported_channels=("SMS", "WHATSAPP"), legacy_public_fields=("region",),
+    ),
+    "msg91": ProviderConfig(
+        "msg91", "MSG91", "communication", "msg91", ("TEST", "LIVE"),
+        (
+            _field("whatsapp_integrated_number", "WhatsApp Integrated Number", required=False, masked=False,
+                   help="Number registered for WhatsApp in MSG91. Needed to use MSG91 for WhatsApp."),
+        ),
+        (
+            _field("auth_key", "Auth Key", required=True, help="From the MSG91 dashboard."),
+            _field("webhook_secret", "Webhook Secret", required=False,
+                   help="Needed to receive delivery reports and patients' replies from MSG91."),
+        ),
+        False, True, 1, supported_channels=("SMS", "WHATSAPP"),
+        legacy_public_fields=("otp_template_id", "sms_template_id"),
+    ),
     "razorpay": ProviderConfig("razorpay", "Razorpay", "payment", "razorpay", ("TEST", "LIVE"), (_field("key_id", "Key ID", required=True),), (_field("key_secret", "Key Secret", required=True), _field("webhook_secret", "Webhook Secret", required=True)), True, True, 1),
     "cloudinary": ProviderConfig("cloudinary", "Cloudinary", "document_storage", "cloudinary", ("TEST", "LIVE"), (_field("cloud_name", "Cloud Name", required=True), _field("api_key", "API Key", required=True), _field("tenant_folder", "Tenant Folder", required=True)), (_field("api_secret", "API Secret", required=True),), True, False, 1),
 }
@@ -115,7 +151,7 @@ def validate_provider_configuration(*, provider_code: str, capability: str, envi
         raise ValueError("Selected capability does not match provider")
     if environment.upper() not in config.supported_environments:
         raise ValueError("Selected environment is not supported by provider")
-    public_codes = {field.field_code for field in config.public_fields}
+    public_codes = {field.field_code for field in config.public_fields} | set(config.legacy_public_fields)
     secret_codes = {field.field_code for field in config.secret_fields}
     if set(public_configuration) - public_codes:
         raise ValueError("Unknown or secret public configuration field")
@@ -137,8 +173,8 @@ def public_provider_catalogue() -> list[dict[str, Any]]:
         "capability": config.capability,
         "supported_channels": list(config.supported_channels),
         "supported_environments": list(config.supported_environments),
-        "public_fields": [{"field_code": field.field_code, "label": field.label, "required": field.required, "masked": field.masked} for field in config.public_fields],
-        "secret_fields": [{"field_code": field.field_code, "label": field.label, "required": field.required, "write_only": True, "configured": False} for field in config.secret_fields],
+        "public_fields": [{"field_code": field.field_code, "label": field.label, "required": field.required, "masked": field.masked, "help": field.help} for field in config.public_fields],
+        "secret_fields": [{"field_code": field.field_code, "label": field.label, "required": field.required, "write_only": True, "configured": False, "help": field.help} for field in config.secret_fields],
         "supports_connection_test": config.supports_connection_test,
         "supports_webhooks": config.supports_webhooks,
     } for config in PROVIDER_CONFIGS.values() if config.enabled_for_tenant_selection]

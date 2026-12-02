@@ -76,21 +76,20 @@ class MSG91Provider(Msg91TemplateSending):
         self,
         *,
         auth_key: str,
-        otp_template_id: str,
-        sms_template_id: str,
+        otp_template_id: str | None = None,
+        sms_template_id: str | None = None,
         timeout_seconds: float = 10.0,
         client: httpx.AsyncClient | None = None,
         whatsapp_integrated_number: str | None = None,
     ) -> None:
         if not auth_key.strip():
             raise ValueError("MSG91 auth key is required")
-        if not otp_template_id.strip() or not sms_template_id.strip():
-            raise ValueError("MSG91 OTP and SMS template IDs are required")
         if timeout_seconds <= 0:
             raise ValueError("MSG91 timeout must be positive")
         self._auth_key = auth_key
-        self._otp_template_id = otp_template_id
-        self._sms_template_id = sms_template_id
+        # Defaults from connections saved before template ids moved to Message Templates; normally unset.
+        self._otp_template_id = (otp_template_id or "").strip() or None
+        self._sms_template_id = (sms_template_id or "").strip() or None
         self._timeout_seconds = timeout_seconds
         self._client = client
         self._whatsapp_number = (whatsapp_integrated_number or "").strip() or None
@@ -102,8 +101,10 @@ class MSG91Provider(Msg91TemplateSending):
         otp_length: int = 6,
         expiry_minutes: int | None = None,
         otp: str | None = None,
+        template_id: str | None = None,
     ) -> dict[str, Any]:
-        """Send an OTP. With ``otp`` MSG91 delivers that code (HMS generates and verifies it, A-08);
+        """Send an OTP with MSG91's OTP template ``template_id`` (from Message Templates), else the connection's
+        legacy default. With ``otp`` MSG91 delivers that code (HMS generates and verifies it, A-08);
         without it MSG91 generates one."""
         if otp is not None and not (otp.isdigit() and 4 <= len(otp) <= 10):
             raise ValueError("MSG91 OTP must be 4 to 10 digits")
@@ -111,8 +112,11 @@ class MSG91Provider(Msg91TemplateSending):
             raise ValueError("MSG91 OTP length must be between 4 and 10")
         if expiry_minutes is not None and expiry_minutes <= 0:
             raise ValueError("MSG91 OTP expiry must be positive")
+        otp_template = (template_id or "").strip() or self._otp_template_id
+        if not otp_template:
+            raise ValueError("No MSG91 OTP template: add an active MSG91 'otp' SMS template under Message Templates")
         params: dict[str, str | int] = {
-            "template_id": self._otp_template_id,
+            "template_id": otp_template,
             "mobile": _normalise_phone(to),
             "otp_length": otp_length,
         }
@@ -171,6 +175,9 @@ class MSG91Provider(Msg91TemplateSending):
         template_id: str | None = None,
     ) -> dict[str, Any]:
         """Send an SMS through an approved MSG91 flow (``template_id``, else the connection default)."""
+        flow_id = (template_id or "").strip() or self._sms_template_id
+        if not flow_id:
+            raise ValueError("No MSG91 SMS template given for this message")
         recipient: dict[str, str] = {"mobiles": _normalise_phone(to)}
         if variables:
             for name, value in variables.items():
@@ -181,7 +188,7 @@ class MSG91Provider(Msg91TemplateSending):
             "POST",
             "/flow",
             json_body={
-                "template_id": template_id or self._sms_template_id,
+                "template_id": flow_id,
                 "recipients": [recipient],
             },
         )

@@ -68,7 +68,11 @@ class PatientOtpDelivery:
         else:
             try:
                 if hasattr(client, "send_otp"):                 # vendor OTP service (MSG91)
-                    await client.send_otp(to=phone, otp=code, expiry_minutes=minutes_left)
+                    # The vendor's `otp` template from Message Templates; without one the client uses the
+                    # template id an older connection still holds (or refuses).
+                    template = await self._otp_template(schema, getattr(client, "provider_name", ""))
+                    extra = {"template_id": template.provider_template_ref} if template else {}
+                    await client.send_otp(to=phone, otp=code, expiry_minutes=minutes_left, **extra)
                 else:
                     error = await self._send_with_template(schema, client, phone, code, minutes_left)
             except Exception as exc:          # provider errors never contain the code (MessagingError)
@@ -87,23 +91,27 @@ class PatientOtpDelivery:
         else:
             logger.info("patient OTP %s sent", challenge_id)
 
-    async def _send_with_template(self, schema: str, client, phone: str, code: str, minutes: int) -> Optional[str]:
-        """Send the code with the tenant's ``otp`` SMS template for this vendor; an error text, or None when sent."""
-        provider = getattr(client, "provider_name", "")
+    async def _otp_template(self, schema: str, provider: str) -> Optional[NotificationTemplate]:
+        """The tenant's active ``otp`` SMS template for ``provider`` (Message Templates), or None."""
         async with self._session(schema) as s:
-            template = await s.scalar(select(NotificationTemplate).where(
+            return await s.scalar(select(NotificationTemplate).where(
                 NotificationTemplate.template_key == TemplateKey.OTP,
                 NotificationTemplate.channel == "sms",
                 NotificationTemplate.provider == provider,
                 NotificationTemplate.is_active.is_(True),
             ).order_by(NotificationTemplate.language))
-            if template is None:
-                return f"no active {provider} 'otp' SMS template"
-            values_by_name = {"otp": code, "expiry_minutes": str(minutes)}
-            names = list(template.variables or [])
-            if any(name not in values_by_name for name in names):
-                return "the 'otp' template may only use the variables otp and expiry_minutes"
-            ref, language = template.provider_template_ref, template.language
+
+    async def _send_with_template(self, schema: str, client, phone: str, code: str, minutes: int) -> Optional[str]:
+        """Send the code with the tenant's ``otp`` SMS template for this vendor; an error text, or None when sent."""
+        provider = getattr(client, "provider_name", "")
+        template = await self._otp_template(schema, provider)
+        if template is None:
+            return f"no active {provider} 'otp' SMS template"
+        values_by_name = {"otp": code, "expiry_minutes": str(minutes)}
+        names = list(template.variables or [])
+        if any(name not in values_by_name for name in names):
+            return "the 'otp' template may only use the variables otp and expiry_minutes"
+        ref, language = template.provider_template_ref, template.language
         await client.send_template(channel="sms", to=phone, template_ref=ref, language=language,
                                    values=[values_by_name[name] for name in names])
         return None

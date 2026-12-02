@@ -54,11 +54,17 @@ The request formats follow MSG91's documentation and have **not** been tried aga
 
 **Messaging vendor.** Each hospital uses its own account with **MSG91 or Twilio** (A-05b); the hospital admin
 enters the details. Choose one vendor per channel (SMS, WhatsApp) under Admin → Integrations → communication routes,
-then register that vendor's templates (Admin → Message Templates).
+then register that vendor's templates (Admin → Message Templates). The vendors can differ per channel, e.g. SMS through
+MSG91 and WhatsApp through Twilio.
+
+**Where each detail goes.** The connection (Admin → Integrations) holds only the account, credentials and sender
+numbers. Every template id — MSG91 flow ids and WhatsApp template names, Twilio Content SIDs, and the OTP template —
+goes on Admin → Message Templates. A route can only be chosen once the connection has the sender for that channel.
 
 **Twilio connection** (if Twilio is the vendor for a channel):
 
-- [ ] Account SID, API key SID and **API key secret**; **auth token** (verifies delivery-status callbacks).
+- [ ] Account SID, API key SID and **API key secret**; **auth token** (verifies delivery-status callbacks and
+      patients' button replies — without it A-12 replies cannot be accepted).
 - [ ] SMS: sender phone number or messaging service SID (DLT registration for India is done in Twilio).
 - [ ] WhatsApp: `whatsapp_sender` (the approved WhatsApp number).
 - [ ] `PUBLIC_BASE_URL` set — HMS sends the status-callback URL
@@ -66,6 +72,7 @@ then register that vendor's templates (Admin → Message Templates).
 - [ ] Content templates approved in Twilio; register each with its Content SID (`HX…`). Put the variables in the
       order the Twilio template numbers them; a WhatsApp media template takes the document link as its last variable.
 - [ ] An **`otp`** SMS template (variables `otp`, `expiry_minutes`) — Twilio has no OTP service in HMS.
+- [ ] Only one of SMS sender number / messaging service SID is needed for SMS; `whatsapp_sender` only for WhatsApp.
 - [ ] `doctor_unavailable` WhatsApp Content template with quick-reply button **ids** `reschedule`, `other_doctor`,
       `cancel` (A-12), and the WhatsApp sender's **incoming-message webhook** set to the same
       `.../webhooks/twilio/<integration_endpoint_id>` URL so button replies reach HMS.
@@ -73,8 +80,10 @@ then register that vendor's templates (Admin → Message Templates).
 **MSG91 connection** (if MSG91 is the vendor; Admin → Integrations; API `POST /api/v1/integrations/connections`, secrets via
 `POST /api/v1/integrations/connections/msg91/secret`, then `.../test` and `.../enable`):
 
-- [ ] Auth key (secret), **OTP template id** (patient sign-in), SMS flow template id.
-- [ ] `whatsapp_integrated_number` (needed for WhatsApp) and `webhook_secret`.
+- [ ] Auth key (secret) and `webhook_secret`; `whatsapp_integrated_number` if MSG91 sends WhatsApp.
+- [ ] An **`otp`** SMS template for MSG91 under Message Templates: its reference is the **MSG91 OTP template id**
+      (patient sign-in through MSG91's OTP service). Connections saved before this change keep working from the
+      OTP template id they already hold until this is added.
 - [ ] Select MSG91 for the **SMS** and **WHATSAPP** communication routes (`PUT /api/v1/integrations/communication-routes/{channel}`).
 - [ ] In the MSG91 dashboard, set the webhook URL to
       `https://<host>/api/v1/integrations/webhooks/msg91/<integration_endpoint_id>` with header

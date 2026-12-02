@@ -10,10 +10,11 @@ const COMMUNICATION_CHANNELS: { key: keyof CommunicationRoutes; label: string }[
   { key: 'SMS', label: 'SMS provider' },
   { key: 'WHATSAPP', label: 'WhatsApp provider' },
 ]
-type Field = { field_code: string; label: string; required: boolean }
+type Field = { field_code: string; label: string; required: boolean; help?: string }
 
 const inputCls = 'mt-1 block w-full rounded-lg border border-gray-300 px-3 py-2 text-sm font-normal focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/30 disabled:bg-gray-50 disabled:text-gray-500'
 const labelCls = 'block text-sm font-medium text-gray-700'
+const Help = ({ text }: { text?: string }) => text ? <span className="mt-1 block text-xs font-normal text-gray-500">{text}</span> : null
 const smallBtn = 'rounded border border-gray-300 px-2.5 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50'
 
 function Card({ title, description, children }: { title: string; description?: string; children: ReactNode }) {
@@ -95,6 +96,7 @@ export default function IntegrationsAdminPage() {
   const fieldInput = (field: Field, secret = false) => <label key={field.field_code} className={labelCls}>
     {field.label}{field.required ? ' *' : ''}
     <input aria-label={field.label} type={secret ? 'password' : 'text'} autoComplete={secret ? 'new-password' : 'off'} value={values[field.field_code] ?? ''} onChange={event => setValues(current => ({ ...current, [field.field_code]: event.target.value }))} className={inputCls} />
+    <Help text={field.help} />
   </label>
   const beginEdit = (connection: IntegrationConnection) => { setEditing(connection); setEditName(connection.connection_name ?? ''); setEditEnvironment(connection.environment); setEditPublicValues(connection.public_configuration); setEditSecrets({}) }
   const selectCapability = (next: string) => { setCapability(next); setProviderCode(''); setValues({}) }
@@ -155,11 +157,12 @@ export default function IntegrationsAdminPage() {
         {editing ? <form onSubmit={event => { event.preventDefault(); edit.mutate() }} className="space-y-4 p-5">
           <label className={labelCls}>Connection Name<input aria-label="Edit Connection Name" value={editName} onChange={event => setEditName(event.target.value)} className={inputCls} /></label>
           <label className={labelCls}>Environment<select aria-label="Edit Environment" value={editEnvironment} disabled className={inputCls}><option>TEST</option><option>LIVE</option></select></label>
-          {Object.keys(editPublicValues).length > 0 && <FieldGroup title="Settings">
-            {Object.entries(editPublicValues).map(([key, value]) => <label key={key} className={labelCls}>{key}<input aria-label={`Edit ${key}`} value={value} onChange={event => setEditPublicValues(current => ({ ...current, [key]: event.target.value }))} className={inputCls} /></label>)}
+          {/* Only the provider's current fields are shown; values of retired fields are sent back unchanged and kept. */}
+          {(editingProvider?.public_fields.length ?? 0) > 0 && <FieldGroup title="Settings">
+            {editingProvider!.public_fields.map(field => <label key={field.field_code} className={labelCls}>{field.label}<input aria-label={`Edit ${field.field_code}`} value={editPublicValues[field.field_code] ?? ''} onChange={event => setEditPublicValues(current => ({ ...current, [field.field_code]: event.target.value }))} className={inputCls} /><Help text={field.help} /></label>)}
           </FieldGroup>}
           <FieldGroup title="Rotate secrets" hint="Existing secrets are hidden. Leave blank to keep them unchanged.">
-            {(editingProvider?.secret_fields ?? []).map(field => <label key={field.field_code} className={labelCls}>{field.label}<input aria-label={`Rotate ${field.field_code}`} type="password" autoComplete="new-password" value={editSecrets[field.field_code] ?? ''} onChange={event => setEditSecrets(current => ({ ...current, [field.field_code]: event.target.value }))} className={inputCls} /></label>)}
+            {(editingProvider?.secret_fields ?? []).map(field => <label key={field.field_code} className={labelCls}>{field.label}<input aria-label={`Rotate ${field.field_code}`} type="password" autoComplete="new-password" value={editSecrets[field.field_code] ?? ''} onChange={event => setEditSecrets(current => ({ ...current, [field.field_code]: event.target.value }))} className={inputCls} /><Help text={field.help} /></label>)}
           </FieldGroup>
           <div className="flex gap-2 pt-1"><button type="submit" disabled={edit.isPending} className="flex-1 rounded-lg bg-primary py-2.5 text-sm font-medium text-white disabled:opacity-50">{edit.isPending ? 'Saving...' : 'Save changes'}</button><button type="button" onClick={() => setEditing(null)} className="rounded-lg border border-gray-300 px-4 text-sm font-medium text-gray-700 hover:bg-gray-50">Cancel</button></div>
           {edit.isError && <p role="alert" className="text-sm text-red-600">{errorMessage(edit.error, 'Could not amend this connection.')}</p>}
