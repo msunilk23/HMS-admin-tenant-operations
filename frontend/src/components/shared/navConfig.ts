@@ -102,12 +102,17 @@ const PHARMACY_STOCK = ['pharmacist', 'store_manager', ...ADMIN]
 const PHARMACY_COUNT = [...PHARMACY_STOCK, 'auditor']
 const PROCUREMENT = ['store_manager', ...ADMIN]
 
+/**
+ * Menu grouping follows the usual HMS module layout: Front Office → Clinical → Diagnostics → Pharmacy →
+ * Inventory & Purchase → Billing & Finance → Administration. Group ids are kept stable (sidebar state uses them);
+ * only labels and placement changed. Visibility per item is unchanged and still mirrors the route guards.
+ */
 export const NAV_TREE: NavEntry[] = [
   { kind: 'link', id: 'dashboard', label: 'Dashboard', to: '/dashboard', icon: LayoutDashboard },
   {
     kind: 'domain',
     id: 'front-desk',
-    label: 'Front Desk',
+    label: 'Front Office',
     icon: Building2,
     children: [
       { kind: 'link', id: 'patients', label: 'Patients', to: '/patients', icon: Users, roles: CLINICAL },
@@ -121,7 +126,7 @@ export const NAV_TREE: NavEntry[] = [
   {
     kind: 'domain',
     id: 'clinical-care',
-    label: 'Clinical Care',
+    label: 'Clinical',
     icon: Stethoscope,
     children: [
       {
@@ -155,7 +160,7 @@ export const NAV_TREE: NavEntry[] = [
   {
     kind: 'domain',
     id: 'laboratory',
-    label: 'Laboratory',
+    label: 'Diagnostics',
     icon: FlaskConical,
     children: [
       { kind: 'link', id: 'lab-worklist', label: 'Lab Worklist', to: '/lab', icon: FlaskConical, roles: LAB, feature: 'lab' },
@@ -198,44 +203,33 @@ export const NAV_TREE: NavEntry[] = [
       {
         kind: 'subsection',
         id: 'pharmacy-inventory',
-        label: 'Inventory',
+        label: 'Stock',
         items: [
           { kind: 'link', id: 'stock-quarantine', label: 'Stock Quarantine', to: '/pharmacy/quarantine', icon: ShieldAlert, roles: PHARMACY_STOCK, feature: 'pharmacy' },
           { kind: 'link', id: 'recall-transfers', label: 'Recall & Transfers', to: '/pharmacy/operations', icon: ArrowLeftRight, roles: PHARMACY_STOCK, feature: 'pharmacy' },
           { kind: 'link', id: 'inventory-counts', label: 'Inventory Counts', to: '/pharmacy/inventory-counts', icon: ClipboardCheck, roles: PHARMACY_COUNT, feature: 'pharmacy' },
         ],
       },
-      {
-        kind: 'subsection',
-        id: 'pharmacy-procurement',
-        label: 'Procurement',
-        items: [
-          // NOTE: /admin/pharmacy is RoleGuard-restricted to hospital_admin only
-          // (unlike Purchase Orders/Goods Receipts below). See completion report
-          // for the documented contradiction with the approved role expectations.
-          { kind: 'link', id: 'pharmacy-setup', label: 'Pharmacy Setup', to: '/admin/pharmacy', icon: Settings2, roles: ADMIN },
-          { kind: 'link', id: 'purchase-orders', label: 'Purchase Orders', to: '/admin/pharmacy/purchase-orders', icon: ShoppingCart, roles: PROCUREMENT },
-          { kind: 'link', id: 'goods-receipts', label: 'Goods Receipts', to: '/admin/pharmacy/goods-receipts', icon: PackagePlus, roles: PROCUREMENT },
-        ],
-      },
-    ],
-  },
-  {
-    kind: 'domain',
-    id: 'billing',
-    label: 'Billing',
-    icon: CreditCard,
-    children: [
-      { kind: 'link', id: 'billing-payments', label: 'Billing & Payments', to: '/billing', icon: CreditCard, roles: BILLING, feature: 'billing' },
     ],
   },
   {
     kind: 'domain',
     id: 'requests',
-    label: 'Requests',
-    icon: ClipboardList,
+    label: 'Inventory & Purchase',
+    icon: ShoppingCart,
     children: [
       { kind: 'link', id: 'indents', label: 'Indents', to: '/indent', icon: ClipboardList, roles: ALL_STAFF },
+      { kind: 'link', id: 'purchase-orders', label: 'Purchase Orders', to: '/admin/pharmacy/purchase-orders', icon: ShoppingCart, roles: PROCUREMENT },
+      { kind: 'link', id: 'goods-receipts', label: 'Goods Receipts', to: '/admin/pharmacy/goods-receipts', icon: PackagePlus, roles: PROCUREMENT },
+    ],
+  },
+  {
+    kind: 'domain',
+    id: 'billing',
+    label: 'Billing & Finance',
+    icon: CreditCard,
+    children: [
+      { kind: 'link', id: 'billing-payments', label: 'Billing & Payments', to: '/billing', icon: CreditCard, roles: BILLING, feature: 'billing' },
     ],
   },
   {
@@ -246,26 +240,27 @@ export const NAV_TREE: NavEntry[] = [
     children: [
       {
         kind: 'subsection',
-        id: 'doctor-management',
-        label: 'Doctor Management',
+        id: 'staff-management',
+        label: 'People',
         items: [
+          { kind: 'link', id: 'staff-users', label: 'Staff Users', to: '/admin/users', icon: IdCard, roles: ADMIN },
           { kind: 'link', id: 'doctor-registration', label: 'Doctor Registration', to: '/admin/doctors', icon: UserCog, roles: ADMIN },
           { kind: 'link', id: 'doctor-schedules', label: 'Schedules & Slots', to: '/admin/doctors/schedules', icon: CalendarRange, roles: ADMIN },
+          { kind: 'link', id: 'nurse-roster-admin', label: 'Nurse Roster (manage)', to: '/admin/nurse-roster', icon: CalendarDays, roles: ADMIN, feature: 'nurse_roster' },
         ],
       },
       {
         kind: 'subsection',
-        id: 'staff-management',
-        label: 'Staff Management',
+        id: 'masters',
+        label: 'Masters',
         items: [
-          { kind: 'link', id: 'staff-users', label: 'Staff Users', to: '/admin/users', icon: IdCard, roles: ADMIN },
-          { kind: 'link', id: 'nurse-roster-admin', label: 'Nurse Roster', to: '/admin/nurse-roster', icon: CalendarDays, roles: ADMIN, feature: 'nurse_roster' },
+          { kind: 'link', id: 'pharmacy-setup', label: 'Pharmacy Setup', to: '/admin/pharmacy', icon: Settings2, roles: ADMIN },
         ],
       },
       {
         kind: 'subsection',
         id: 'hospital-branding',
-        label: 'Hospital Branding',
+        label: 'Settings',
         items: [
           { kind: 'link', id: 'branding', label: 'Logo & Colors', to: '/admin/branding', icon: Palette, roles: ADMIN },
           { kind: 'link', id: 'integrations', label: 'Integrations', to: '/admin/integrations', icon: Settings2, roles: ADMIN },

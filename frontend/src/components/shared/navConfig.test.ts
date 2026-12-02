@@ -34,12 +34,12 @@ describe('navConfig RBAC filtering', () => {
   it('hospital_admin sees the complete authorized hierarchy', () => {
     const tree = filterNavTree(NAV_TREE, ctx({ role: 'hospital_admin' }))
     expect(domainLabels(tree)).toEqual([
-      'Front Desk',
-      'Clinical Care',
-      'Laboratory',
+      'Front Office',
+      'Clinical',
+      'Diagnostics',
       'Pharmacy',
-      'Billing',
-      'Requests',
+      'Inventory & Purchase',
+      'Billing & Finance',
       'Administration',
     ])
     expect(leafLabels(tree)).toEqual(
@@ -55,9 +55,9 @@ describe('navConfig RBAC filtering', () => {
     expect(domainLabels(tree)).not.toContain('Platform Administration')
   })
 
-  it('receptionist sees Front Desk but not Pharmacy or Administration', () => {
+  it('receptionist sees Front Office but not Pharmacy or Administration', () => {
     const tree = filterNavTree(NAV_TREE, ctx({ role: 'receptionist' }))
-    expect(domainLabels(tree)).toEqual(['Front Desk', 'Requests'])
+    expect(domainLabels(tree)).toEqual(['Front Office', 'Inventory & Purchase'])
     expect(leafLabels(tree)).toEqual(['Dashboard', 'Patients', 'Register Visit', 'Appointments', 'Doctor Disruptions', 'OPD Queue', 'Patient Routing', 'Indents'])
   })
 
@@ -107,7 +107,7 @@ describe('navConfig RBAC filtering', () => {
     const pharmacy = tree.find((entry): entry is NavDomain => entry.kind === 'domain' && entry.id === 'pharmacy')
     expect(pharmacy).toBeDefined()
     expect(leafLabels([pharmacy!])).toEqual(['Inventory Counts'])
-    // Auditor is not in ALL_STAFF for /indent, so Requests must not appear either.
+    // Auditor is not in ALL_STAFF for /indent, so Inventory & Purchase must not appear either.
     expect(domainLabels(tree)).toEqual(['Pharmacy'])
   })
 
@@ -116,14 +116,14 @@ describe('navConfig RBAC filtering', () => {
     expect(domainLabels(tree)).toEqual(['Platform Administration'])
     expect(leafLabels(tree)).toContain('Hospitals')
     expect(domainLabels(tree)).not.toEqual(
-      expect.arrayContaining(['Front Desk', 'Clinical Care', 'Laboratory', 'Pharmacy', 'Billing', 'Requests', 'Administration']),
+      expect.arrayContaining(['Front Office', 'Clinical', 'Diagnostics', 'Pharmacy', 'Billing & Finance', 'Inventory & Purchase', 'Administration']),
     )
   })
 
   it('hides groups and subsections with no visible children', () => {
     // Billing officer has no clinical/lab/administration access at all.
     const tree = filterNavTree(NAV_TREE, ctx({ role: 'billing_officer' }))
-    expect(domainLabels(tree)).toEqual(['Front Desk', 'Billing', 'Requests'])
+    expect(domainLabels(tree)).toEqual(['Front Office', 'Inventory & Purchase', 'Billing & Finance'])
   })
 
   it('hides Pharmacy Dashboard without the required P34 permission', () => {
@@ -184,5 +184,34 @@ describe('navConfig active-route matching', () => {
     const tree = filterNavTree(NAV_TREE, ctx({ role: 'doctor' }))
     expect(findActiveSubsectionIds(tree, '/doctor/consultation')).toEqual(new Set(['doctor-workspace']))
     expect(findActiveSubsectionIds(tree, '/doctor/consultation')).not.toContain('nursing')
+  })
+})
+
+describe('navConfig grouping', () => {
+  const groupOf = (id: string) => {
+    for (const entry of NAV_TREE) {
+      if (entry.kind !== 'domain') continue
+      for (const child of entry.children) {
+        if (child.kind === 'link' && child.id === id) return entry.label
+        if (child.kind === 'subsection' && child.items.some((item) => item.id === id)) return `${entry.label} / ${child.label}`
+      }
+    }
+    return undefined
+  }
+
+  it('places items in the usual HMS modules', () => {
+    expect(groupOf('purchase-orders')).toBe('Inventory & Purchase')
+    expect(groupOf('goods-receipts')).toBe('Inventory & Purchase')
+    expect(groupOf('indents')).toBe('Inventory & Purchase')
+    expect(groupOf('pharmacy-setup')).toBe('Administration / Masters')
+    expect(groupOf('integrations')).toBe('Administration / Settings')
+    expect(groupOf('message-templates')).toBe('Administration / Settings')
+    expect(groupOf('doctor-registration')).toBe('Administration / People')
+  })
+
+  it('gives every menu item a unique label', () => {
+    const tree = filterNavTree(NAV_TREE, ctx({ role: 'hospital_admin' }))
+    const labels = leafLabels(tree)
+    expect(new Set(labels).size).toBe(labels.length)
   })
 })

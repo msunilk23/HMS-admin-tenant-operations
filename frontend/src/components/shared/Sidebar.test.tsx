@@ -52,7 +52,7 @@ describe('Sidebar active-route behaviour', () => {
     setRole('doctor')
     renderSidebar('/doctor/consultation')
 
-    expect(screen.getByRole('button', { name: 'Clinical Care' })).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByRole('button', { name: 'Clinical' })).toHaveAttribute('aria-expanded', 'true')
     expect(screen.getByRole('link', { name: 'Consultation' })).toHaveAttribute('aria-current', 'page')
   })
 
@@ -60,7 +60,7 @@ describe('Sidebar active-route behaviour', () => {
     setRole('doctor')
     renderSidebar('/doctor/prescription/abc-123')
 
-    expect(screen.getByRole('button', { name: 'Clinical Care' })).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByRole('button', { name: 'Clinical' })).toHaveAttribute('aria-expanded', 'true')
     expect(screen.getByRole('link', { name: 'Consultation' })).toHaveAttribute('aria-current', 'page')
   })
 })
@@ -70,7 +70,7 @@ describe('Sidebar nested subsection collapse', () => {
     setRole('hospital_admin')
     renderSidebar('/dashboard')
 
-    fireEvent.click(screen.getByRole('button', { name: 'Clinical Care' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Clinical' }))
     const nursing = screen.getByRole('button', { name: 'Nursing' })
     const doctorWorkspace = screen.getByRole('button', { name: 'Doctor Workspace' })
     expect(nursing).toHaveAttribute('aria-expanded', 'false')
@@ -101,7 +101,7 @@ describe('Sidebar collapsed/expanded persistence', () => {
     renderSidebar('/dashboard')
 
     expect(screen.getByRole('button', { name: 'Collapse sidebar' })).toBeInTheDocument()
-    expect(screen.getByText('Front Desk')).toBeInTheDocument()
+    expect(screen.getByText('Front Office')).toBeInTheDocument()
   })
 
   it('restores a collapsed preference from localStorage', () => {
@@ -110,7 +110,7 @@ describe('Sidebar collapsed/expanded persistence', () => {
     renderSidebar('/dashboard')
 
     expect(screen.getByRole('button', { name: 'Expand sidebar' })).toBeInTheDocument()
-    expect(screen.queryByText('Front Desk')).not.toBeInTheDocument()
+    expect(screen.queryByText('Front Office')).not.toBeInTheDocument()
   })
 })
 
@@ -119,7 +119,7 @@ describe('Sidebar keyboard interaction', () => {
     setRole('hospital_admin')
     renderSidebar('/dashboard')
 
-    const frontDesk = screen.getByRole('button', { name: 'Front Desk' })
+    const frontDesk = screen.getByRole('button', { name: 'Front Office' })
     expect(frontDesk).toHaveAttribute('aria-expanded', 'false')
     expect(screen.queryByRole('link', { name: 'Patients' })).not.toBeInTheDocument()
 
