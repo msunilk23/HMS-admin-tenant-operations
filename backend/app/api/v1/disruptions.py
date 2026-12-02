@@ -29,8 +29,8 @@ from app.services.facility_service import FacilityError
 from app.websocket.manager import ws_manager
 
 router = APIRouter(dependencies=[Depends(require_feature("appointments"))])
-_front_desk = require_role("receptionist", "hospital_admin")
-_readers = require_role("receptionist", "hospital_admin", "doctor")
+_front_desk = require_role("receptionist", "hospital_admin", "operations_manager")
+_readers = require_role("receptionist", "hospital_admin", "operations_manager", "doctor")
 
 
 async def _read(session: AsyncSession, d: ScheduleDisruption) -> DisruptionRead:

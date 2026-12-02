@@ -21,6 +21,7 @@ const MANAGEABLE_ROLES = [
   'pharmacist',
   'hospital_admin',
   'store_manager',
+  'operations_manager',
 ] as const
 
 const ROLE_LABELS: Record<string, string> = {
@@ -31,6 +32,7 @@ const ROLE_LABELS: Record<string, string> = {
   pharmacist: 'Pharmacist',
   hospital_admin: 'Hospital Admin',
   store_manager: 'Store Manager',
+  operations_manager: 'Operations Manager',
 }
 
 const createSchema = z.object({

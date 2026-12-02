@@ -56,6 +56,9 @@ const BILLING = ['billing_officer', ...ADMIN]
 const RECEPTION = ['receptionist', ...ADMIN]
 const CLINICAL = ['receptionist', 'nurse', 'doctor', ...ADMIN]
 const ALL_STAFF = ['hospital_admin', 'receptionist', 'nurse', 'doctor', 'lab_technician', 'pharmacist', 'billing_officer', 'store_manager']
+// Operations manager: monitors operations (view only on most screens) and runs schedules, disruptions,
+// nurse roster and indent approval. No clinical screens, no billing.
+const OPS = ['operations_manager']
 
 function Dashboard() {
   const role = useAuthStore((s) => s.user?.role ?? '')
@@ -64,7 +67,7 @@ function Dashboard() {
   if (role === 'pharmacist') return <Navigate to="/pharmacy" replace />
   if (role === 'lab_technician') return <Navigate to="/lab" replace />
   if (role === 'receptionist') return <Navigate to="/patients" replace />
-  if (role === 'hospital_admin') return <AdminDashboard />
+  if (role === 'hospital_admin' || role === 'operations_manager') return <AdminDashboard />
   if (role === 'store_manager') return <Navigate to="/indent" replace />
   if (role === 'super_admin') return <Navigate to="/super/hospitals" replace />
   return <div className="p-6"><h1 className="text-2xl font-semibold">Command Center</h1></div>
@@ -121,12 +124,12 @@ export default function App() {
           <Route element={<AppLayout />}>
             <Route path="/" element={<Navigate to="/dashboard" replace />} />
             <Route path="/dashboard" element={<Dashboard />} />
-            <Route path="/patients" element={<RoleGuard allowed={CLINICAL}><PatientsPage /></RoleGuard>} />
+            <Route path="/patients" element={<RoleGuard allowed={[...CLINICAL, ...OPS]}><PatientsPage /></RoleGuard>} />
             <Route path="/register-visit" element={<RoleGuard allowed={RECEPTION}><RegisterVisitPage /></RoleGuard>} />
-            <Route path="/appointments" element={<FeatureGuard feature="appointments"><RoleGuard allowed={[...RECEPTION, 'nurse', 'doctor']}><AppointmentsPage /></RoleGuard></FeatureGuard>} />
-            <Route path="/appointments/disruptions" element={<FeatureGuard feature="appointments"><RoleGuard allowed={RECEPTION}><DisruptionsPage /></RoleGuard></FeatureGuard>} />
-            <Route path="/queue" element={<FeatureGuard feature="opd_queue"><RoleGuard allowed={[...RECEPTION, 'nurse']}><QueuePage /></RoleGuard></FeatureGuard>} />
-            <Route path="/routing" element={<RoleGuard allowed={ALL_STAFF}><PatientRoutingPage /></RoleGuard>} />
+            <Route path="/appointments" element={<FeatureGuard feature="appointments"><RoleGuard allowed={[...RECEPTION, 'nurse', 'doctor', ...OPS]}><AppointmentsPage /></RoleGuard></FeatureGuard>} />
+            <Route path="/appointments/disruptions" element={<FeatureGuard feature="appointments"><RoleGuard allowed={[...RECEPTION, ...OPS]}><DisruptionsPage /></RoleGuard></FeatureGuard>} />
+            <Route path="/queue" element={<FeatureGuard feature="opd_queue"><RoleGuard allowed={[...RECEPTION, 'nurse', ...OPS]}><QueuePage /></RoleGuard></FeatureGuard>} />
+            <Route path="/routing" element={<RoleGuard allowed={[...ALL_STAFF, ...OPS]}><PatientRoutingPage /></RoleGuard>} />
             <Route path="/nurse/vitals" element={<FeatureGuard feature="vitals"><RoleGuard allowed={NURSE}><NurseVitalsPage /></RoleGuard></FeatureGuard>} />
             <Route path="/nurse/roster" element={<FeatureGuard feature="nurse_roster"><RoleGuard allowed={NURSE}><RosterPage /></RoleGuard></FeatureGuard>} />
             <Route path="/doctor/consultation" element={<RoleGuard allowed={DOCTOR}><ConsultationPage /></RoleGuard>} />
@@ -139,17 +142,17 @@ export default function App() {
             <Route path="/pharmacy/dashboard" element={<FeatureGuard feature="pharmacy"><PermissionGuard permission={P34_PERMISSIONS.dashboard}><PharmacyDashboardPage /></PermissionGuard></FeatureGuard>} />
             <Route path="/pharmacy/patient-returns" element={<FeatureGuard feature="pharmacy"><RoleGuard allowed={PHARMACY}><PatientReturnsPage /></RoleGuard></FeatureGuard>} />
             <Route path="/pharmacy/supplier-returns" element={<FeatureGuard feature="pharmacy"><RoleGuard allowed={PHARMACY}><SupplierReturnsPage /></RoleGuard></FeatureGuard>} />
-            <Route path="/pharmacy/quarantine" element={<FeatureGuard feature="pharmacy"><RoleGuard allowed={['pharmacist', 'store_manager', 'hospital_admin']}><QuarantinePage /></RoleGuard></FeatureGuard>} />
-            <Route path="/pharmacy/operations" element={<FeatureGuard feature="pharmacy"><RoleGuard allowed={['pharmacist', 'store_manager', 'hospital_admin']}><P32OperationsPage /></RoleGuard></FeatureGuard>} />
-            <Route path="/pharmacy/inventory-counts" element={<FeatureGuard feature="pharmacy"><RoleGuard allowed={['pharmacist', 'store_manager', 'hospital_admin', 'auditor']}><InventoryCountPage /></RoleGuard></FeatureGuard>} />
-            <Route path="/admin/pharmacy/purchase-orders" element={<RoleGuard allowed={['hospital_admin', 'store_manager']}><PurchaseOrderPage /></RoleGuard>} />
-            <Route path="/admin/pharmacy/goods-receipts" element={<RoleGuard allowed={['hospital_admin', 'store_manager']}><GoodsReceiptPage /></RoleGuard>} />
+            <Route path="/pharmacy/quarantine" element={<FeatureGuard feature="pharmacy"><RoleGuard allowed={['pharmacist', 'store_manager', 'hospital_admin', ...OPS]}><QuarantinePage /></RoleGuard></FeatureGuard>} />
+            <Route path="/pharmacy/operations" element={<FeatureGuard feature="pharmacy"><RoleGuard allowed={['pharmacist', 'store_manager', 'hospital_admin', ...OPS]}><P32OperationsPage /></RoleGuard></FeatureGuard>} />
+            <Route path="/pharmacy/inventory-counts" element={<FeatureGuard feature="pharmacy"><RoleGuard allowed={['pharmacist', 'store_manager', 'hospital_admin', 'auditor', ...OPS]}><InventoryCountPage /></RoleGuard></FeatureGuard>} />
+            <Route path="/admin/pharmacy/purchase-orders" element={<RoleGuard allowed={['hospital_admin', 'store_manager', ...OPS]}><PurchaseOrderPage /></RoleGuard>} />
+            <Route path="/admin/pharmacy/goods-receipts" element={<RoleGuard allowed={['hospital_admin', 'store_manager', ...OPS]}><GoodsReceiptPage /></RoleGuard>} />
             <Route path="/billing" element={<FeatureGuard feature="billing"><RoleGuard allowed={BILLING}><BillingPage /></RoleGuard></FeatureGuard>} />
-            <Route path="/indent" element={<RoleGuard allowed={ALL_STAFF}><RequisitionsPage /></RoleGuard>} />
+            <Route path="/indent" element={<RoleGuard allowed={[...ALL_STAFF, ...OPS]}><RequisitionsPage /></RoleGuard>} />
             <Route path="/admin/doctors" element={<RoleGuard allowed={ADMIN}><DoctorsAdminPage /></RoleGuard>} />
-            <Route path="/admin/doctors/schedules" element={<RoleGuard allowed={ADMIN}><DoctorSchedulesPage /></RoleGuard>} />
+            <Route path="/admin/doctors/schedules" element={<RoleGuard allowed={[...ADMIN, ...OPS]}><DoctorSchedulesPage /></RoleGuard>} />
             <Route path="/admin/users" element={<RoleGuard allowed={['hospital_admin']}><UsersAdminPage /></RoleGuard>} />
-            <Route path="/admin/nurse-roster" element={<FeatureGuard feature="nurse_roster"><RoleGuard allowed={ADMIN}><NurseRosterAdminPage /></RoleGuard></FeatureGuard>} />
+            <Route path="/admin/nurse-roster" element={<FeatureGuard feature="nurse_roster"><RoleGuard allowed={[...ADMIN, ...OPS]}><NurseRosterAdminPage /></RoleGuard></FeatureGuard>} />
             <Route path="/admin/branding" element={<RoleGuard allowed={ADMIN}><BrandingPage /></RoleGuard>} />
             <Route path="/admin/integrations" element={<RoleGuard allowed={ADMIN}><IntegrationsAdminPage /></RoleGuard>} />
             <Route path="/admin/message-templates" element={<RoleGuard allowed={ADMIN}><NotificationTemplatesPage /></RoleGuard>} />

@@ -24,6 +24,7 @@ router = APIRouter()
 
 # Roles that hospital_admin can create/manage (doctors go via /doctors/onboard)
 MANAGEABLE_ROLES = {"receptionist", "nurse", "billing_officer", "hospital_admin", "lab_technician", "pharmacist", "store_manager",
+                    "operations_manager",  # monitors operations; no clinical content, billing or revenue
                     "field_staff"}   # A-08: field staff sign in only on /api/field/v1
 
 
@@ -89,7 +90,7 @@ async def list_users(
     role: Optional[str] = None,
     include_inactive: bool = False,
     session: AsyncSession = Depends(get_session),
-    current_user: dict = Depends(require_role("hospital_admin", "super_admin")),
+    current_user: dict = Depends(require_role("operations_manager", "hospital_admin", "super_admin")),
 ):
     """Returns all non-doctor users belonging to the caller's tenant."""
     tenant_schema: str = current_user.get("tenant_schema", "")

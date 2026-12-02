@@ -8,6 +8,8 @@ import { departmentService, doctorService, billingService } from '@/services/cli
 import { RegisterPatientModal } from '@/components/shared/RegisterPatientModal'
 import type { Doctor, Patient, QueueToken, Invoice } from '@/types/common'
 import { issueErrorFrom, type IssueError } from './issueError'
+import { useViewOnly } from '@/hooks/useViewOnly'
+import { ViewOnlyBanner } from '@/components/shared/ViewOnlyBanner'
 
 const PRIORITY_BADGE: Record<string, string> = {
   emergency: 'bg-red-100 text-red-700',
@@ -25,6 +27,7 @@ const STATUS_BADGE: Record<string, string> = {
 }
 
 export default function QueuePage() {
+  const viewOnly = useViewOnly()
   const [searchParams, setSearchParams] = useSearchParams()
   const [issueForm, setIssueForm] = useState(false)
   const [issueStep, setIssueStep] = useState<'form' | 'confirm'>('form')
@@ -112,7 +115,7 @@ export default function QueuePage() {
 
   // Arriving from Register Visit → Walk-In opens the issue form directly.
   useEffect(() => {
-    if (searchParams.get('action') === 'issue') {
+    if (!viewOnly && searchParams.get('action') === 'issue') {
       setIssueForm(true)
       const next = new URLSearchParams(searchParams)
       next.delete('action')
@@ -233,7 +236,7 @@ export default function QueuePage() {
           <h1 className="text-2xl font-semibold text-gray-900">OPD Queue Dashboard</h1>
           <p className="text-sm text-gray-500 mt-0.5">Real-time patient queue management</p>
         </div>
-        <button
+        {!viewOnly && <button
           onClick={() => setIssueForm(true)}
           className="flex items-center gap-2 bg-primary text-white px-4 py-2 rounded-lg text-sm font-medium hover:bg-primary/90"
         >
@@ -241,8 +244,9 @@ export default function QueuePage() {
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
           </svg>
           Issue Token
-        </button>
+        </button>}
       </div>
+      <ViewOnlyBanner />
 
       {/* Department filter */}
       {departments.length > 0 && (
@@ -328,7 +332,7 @@ export default function QueuePage() {
                   {new Date(token.issued_at).toLocaleTimeString()}
                 </td>
                 <td className="px-4 py-3">
-                  {token.status === 'checked_in' && (
+                  {!viewOnly && token.status === 'checked_in' && (
                     <div className="flex items-center gap-2 flex-wrap">
                       {token.visit_id && (
                         <PaymentActions
@@ -975,12 +979,17 @@ function ConfirmRow({ label, value, sub, highlight }: { label: string; value: st
 
 // ── Payment status chip shown in the Payment column ───────────────────────────
 function PaymentCell({ visitId }: { visitId: string }) {
+  // Billing is not shown to monitoring roles (operations manager): no invoice request at all.
+  const viewOnly = useViewOnly()
   const { data: invoice, isLoading } = useQuery<Invoice>({
     queryKey: ['invoice-by-visit', visitId],
     queryFn: () => billingService.getByVisit(visitId),
     refetchInterval: 12_000,
     retry: false,
+    enabled: !viewOnly,
   })
+
+  if (viewOnly) return <span className="text-xs text-gray-400">—</span>
 
   if (isLoading) return <span className="text-xs text-gray-400">—</span>
   if (!invoice)  return <span className="text-xs text-gray-400">—</span>

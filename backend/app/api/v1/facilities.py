@@ -21,7 +21,7 @@ from app.services.audit_service import record_audit
 
 router = APIRouter()
 require_facility_admin = require_role("hospital_admin")
-require_facility_reader = require_role("hospital_admin", "receptionist", "doctor", "nurse", "pharmacist",
+require_facility_reader = require_role("hospital_admin", "operations_manager", "receptionist", "doctor", "nurse", "pharmacist",
                                        "lab_technician", "billing_officer")
 
 _FIELDS = ("code", "name", "address", "timezone", "is_active", "is_default")

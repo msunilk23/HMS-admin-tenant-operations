@@ -1,6 +1,6 @@
 """Admin Stats API — single endpoint returning all KPIs for the hospital_admin dashboard."""
 from datetime import date, datetime, timezone
-from typing import List
+from typing import List, Optional
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel
@@ -19,6 +19,9 @@ from app.models.tenant.visit import Visit, VisitStatus
 from app.models.public.user import User
 
 router = APIRouter()
+
+# Roles that monitor operations but may not see billing or revenue figures.
+ROLES_WITHOUT_MONEY = {"operations_manager"}
 
 
 # ── Response schemas ──────────────────────────────────────────────────────────
@@ -68,11 +71,11 @@ class AdminStats(BaseModel):
     lab_pending: int
     lab_total: int
 
-    # Billing / Revenue
-    revenue_today: float
-    revenue_total: float
-    invoices_paid_today: int
-    invoices_draft: int
+    # Billing / Revenue — None for roles that may not see money (operations_manager)
+    revenue_today: Optional[float] = None
+    revenue_total: Optional[float] = None
+    invoices_paid_today: Optional[int] = None
+    invoices_draft: Optional[int] = None
 
 
 # ── Endpoint ──────────────────────────────────────────────────────────────────
@@ -80,7 +83,7 @@ class AdminStats(BaseModel):
 @router.get("/stats", response_model=AdminStats)
 async def get_admin_stats(
     session: AsyncSession = Depends(get_session),
-    _: dict = Depends(require_role("hospital_admin", "super_admin")),
+    current_user: dict = Depends(require_role("operations_manager", "hospital_admin", "super_admin")),
 ):
     today = date.today()
     today_start = datetime.combine(today, datetime.min.time()).replace(tzinfo=timezone.utc)
@@ -181,26 +184,28 @@ async def get_admin_stats(
     lab_total = sum(lab_by_status.values())
     lab_pending = lab_total - lab_resulted - lab_rejected
 
-    # ── Billing / Revenue ─────────────────────────────────────────────────
-    revenue_today = float((await session.execute(
-        select(func.coalesce(func.sum(Invoice.total), 0))
-        .where(Invoice.status == "paid", Invoice.created_at >= today_start)
-    )).scalar() or 0)
+    # ── Billing / Revenue (not for the operations manager) ───────────────
+    revenue_today = revenue_total = invoices_paid_today = invoices_draft = None
+    if current_user.get("role") not in ROLES_WITHOUT_MONEY:
+        revenue_today = float((await session.execute(
+            select(func.coalesce(func.sum(Invoice.total), 0))
+            .where(Invoice.status == "paid", Invoice.created_at >= today_start)
+        )).scalar() or 0)
 
-    revenue_total = float((await session.execute(
-        select(func.coalesce(func.sum(Invoice.total), 0))
-        .where(Invoice.status == "paid")
-    )).scalar() or 0)
+        revenue_total = float((await session.execute(
+            select(func.coalesce(func.sum(Invoice.total), 0))
+            .where(Invoice.status == "paid")
+        )).scalar() or 0)
 
-    invoices_paid_today = (await session.execute(
-        select(func.count()).select_from(Invoice)
-        .where(Invoice.status == "paid", Invoice.created_at >= today_start)
-    )).scalar() or 0
+        invoices_paid_today = (await session.execute(
+            select(func.count()).select_from(Invoice)
+            .where(Invoice.status == "paid", Invoice.created_at >= today_start)
+        )).scalar() or 0
 
-    invoices_draft = (await session.execute(
-        select(func.count()).select_from(Invoice)
-        .where(Invoice.status == "draft")
-    )).scalar() or 0
+        invoices_draft = (await session.execute(
+            select(func.count()).select_from(Invoice)
+            .where(Invoice.status == "draft")
+        )).scalar() or 0
 
     return AdminStats(
         total_patients=total_patients,

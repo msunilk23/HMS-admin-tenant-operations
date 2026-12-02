@@ -56,7 +56,7 @@ async def list_doctor_schedules(
     weekday: Optional[int] = Query(None, ge=0, le=6),
     schedule_date: Optional[date] = Query(None, alias="date"),
     session: AsyncSession = Depends(get_session),
-    current_user: dict = Depends(require_role("receptionist", "doctor", "hospital_admin")),
+    current_user: dict = Depends(require_role("operations_manager", "receptionist", "doctor", "hospital_admin")),
 ):
     if current_user.get("role") == "doctor":
         doctor = (await session.execute(select(Doctor.id).where(Doctor.user_id == uuid.UUID(current_user["sub"]), Doctor.is_active == True))).scalar_one_or_none()  # noqa: E712
@@ -82,7 +82,7 @@ async def list_doctor_schedules(
 async def create_doctor_schedule(
     payload: DoctorScheduleCreate,
     session: AsyncSession = Depends(get_session),
-    current_user: dict = Depends(require_role("hospital_admin")),
+    current_user: dict = Depends(require_role("operations_manager", "hospital_admin")),
 ):
     if payload.doctor_id is None:
         raise HTTPException(status_code=422, detail="doctor_id is required")
@@ -103,7 +103,7 @@ async def create_doctor_schedule(
 
 
 @router.get("/{schedule_id}", response_model=DoctorScheduleRead)
-async def get_doctor_schedule(schedule_id: uuid.UUID, session: AsyncSession = Depends(get_session), current_user: dict = Depends(require_role("receptionist", "doctor", "hospital_admin"))):
+async def get_doctor_schedule(schedule_id: uuid.UUID, session: AsyncSession = Depends(get_session), current_user: dict = Depends(require_role("operations_manager", "receptionist", "doctor", "hospital_admin"))):
     schedule = await session.get(DoctorSchedule, schedule_id)
     if not schedule:
         raise HTTPException(status_code=404, detail="Doctor schedule not found")
@@ -119,7 +119,7 @@ async def update_doctor_schedule(
     schedule_id: uuid.UUID,
     payload: DoctorScheduleUpdate,
     session: AsyncSession = Depends(get_session),
-    current_user: dict = Depends(require_role("hospital_admin")),
+    current_user: dict = Depends(require_role("operations_manager", "hospital_admin")),
 ):
     schedule = await session.get(DoctorSchedule, schedule_id)
     if not schedule:
@@ -157,7 +157,7 @@ async def update_doctor_schedule(
 
 
 @router.delete("/{schedule_id}", response_model=DoctorScheduleRead)
-async def deactivate_doctor_schedule(schedule_id: uuid.UUID, session: AsyncSession = Depends(get_session), current_user: dict = Depends(require_role("hospital_admin"))):
+async def deactivate_doctor_schedule(schedule_id: uuid.UUID, session: AsyncSession = Depends(get_session), current_user: dict = Depends(require_role("operations_manager", "hospital_admin"))):
     schedule = await session.get(DoctorSchedule, schedule_id)
     if not schedule:
         raise HTTPException(status_code=404, detail="Doctor schedule not found")
@@ -176,7 +176,7 @@ async def _get_doctor_or_404(session: AsyncSession, doctor_id: uuid.UUID) -> Doc
 
 
 @router.get("/{doctor_id}/exceptions", response_model=list[DoctorScheduleExceptionRead])
-async def list_schedule_exceptions(doctor_id: uuid.UUID, session: AsyncSession = Depends(get_session), current_user: dict = Depends(require_role("receptionist", "doctor", "hospital_admin"))):
+async def list_schedule_exceptions(doctor_id: uuid.UUID, session: AsyncSession = Depends(get_session), current_user: dict = Depends(require_role("operations_manager", "receptionist", "doctor", "hospital_admin"))):
     doctor = await _get_doctor_or_404(session, doctor_id)
     if current_user.get("role") == "doctor" and str(doctor.user_id) != current_user.get("sub"):
         raise HTTPException(status_code=403, detail="Doctors may view only their own exceptions")
@@ -184,7 +184,7 @@ async def list_schedule_exceptions(doctor_id: uuid.UUID, session: AsyncSession =
 
 
 @router.post("/{doctor_id}/exceptions", response_model=DoctorScheduleExceptionRead, status_code=201)
-async def create_schedule_exception(doctor_id: uuid.UUID, payload: DoctorScheduleExceptionCreate, session: AsyncSession = Depends(get_session), current_user: dict = Depends(require_role("hospital_admin"))):
+async def create_schedule_exception(doctor_id: uuid.UUID, payload: DoctorScheduleExceptionCreate, session: AsyncSession = Depends(get_session), current_user: dict = Depends(require_role("operations_manager", "hospital_admin"))):
     await _get_doctor_or_404(session, doctor_id)
     exception = DoctorScheduleException(id=uuid.uuid4(), doctor_id=doctor_id, created_by_user_id=uuid.UUID(current_user["sub"]), **payload.model_dump())
     session.add(exception)
@@ -195,7 +195,7 @@ async def create_schedule_exception(doctor_id: uuid.UUID, payload: DoctorSchedul
 
 
 @router.patch("/{doctor_id}/exceptions/{exception_id}", response_model=DoctorScheduleExceptionRead)
-async def update_schedule_exception(doctor_id: uuid.UUID, exception_id: uuid.UUID, payload: DoctorScheduleExceptionUpdate, session: AsyncSession = Depends(get_session), current_user: dict = Depends(require_role("hospital_admin"))):
+async def update_schedule_exception(doctor_id: uuid.UUID, exception_id: uuid.UUID, payload: DoctorScheduleExceptionUpdate, session: AsyncSession = Depends(get_session), current_user: dict = Depends(require_role("operations_manager", "hospital_admin"))):
     exception = (await session.execute(select(DoctorScheduleException).where(DoctorScheduleException.id == exception_id, DoctorScheduleException.doctor_id == doctor_id))).scalar_one_or_none()
     if not exception:
         raise HTTPException(status_code=404, detail="Schedule exception not found")
@@ -213,7 +213,7 @@ async def update_schedule_exception(doctor_id: uuid.UUID, exception_id: uuid.UUI
 
 
 @router.delete("/{doctor_id}/exceptions/{exception_id}", response_model=DoctorScheduleExceptionRead)
-async def deactivate_schedule_exception(doctor_id: uuid.UUID, exception_id: uuid.UUID, session: AsyncSession = Depends(get_session), current_user: dict = Depends(require_role("hospital_admin"))):
+async def deactivate_schedule_exception(doctor_id: uuid.UUID, exception_id: uuid.UUID, session: AsyncSession = Depends(get_session), current_user: dict = Depends(require_role("operations_manager", "hospital_admin"))):
     exception = (await session.execute(select(DoctorScheduleException).where(DoctorScheduleException.id == exception_id, DoctorScheduleException.doctor_id == doctor_id))).scalar_one_or_none()
     if not exception:
         raise HTTPException(status_code=404, detail="Schedule exception not found")
@@ -224,7 +224,7 @@ async def deactivate_schedule_exception(doctor_id: uuid.UUID, exception_id: uuid
 
 
 @router.get("/{doctor_id}/availability", response_model=list[DoctorAvailabilityDay])
-async def doctor_availability(doctor_id: uuid.UUID, from_date: date = Query(...), to_date: date | None = Query(None), facility_id: uuid.UUID | None = None, session: AsyncSession = Depends(get_session), current_user: dict = Depends(require_role("receptionist", "doctor", "hospital_admin"))):
+async def doctor_availability(doctor_id: uuid.UUID, from_date: date = Query(...), to_date: date | None = Query(None), facility_id: uuid.UUID | None = None, session: AsyncSession = Depends(get_session), current_user: dict = Depends(require_role("operations_manager", "receptionist", "doctor", "hospital_admin"))):
     if to_date is None:
         to_date = from_date
     if to_date < from_date or (to_date - from_date).days > 31:

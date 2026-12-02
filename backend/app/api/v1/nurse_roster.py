@@ -31,7 +31,7 @@ router = APIRouter(dependencies=[Depends(require_feature("nurse_roster"))])
 # Hospital Admin is the sole tenant role that manages rosters. Super Admin is
 # intentionally excluded here as a matter of contract, not just because the
 # router-level tenant guard already denies it.
-_ADMIN_ROLES = ("hospital_admin",)
+_ADMIN_ROLES = ("hospital_admin", "operations_manager")
 
 
 def _values(row: NurseRoster) -> dict:
@@ -148,7 +148,7 @@ async def list_roster(
     user_id: Optional[uuid.UUID] = Query(None, description="Hospital Admin only — filter by nurse"),
     include_inactive: bool = Query(False),
     session: AsyncSession = Depends(get_session),
-    current_user: dict = Depends(require_role("nurse", "hospital_admin")),
+    current_user: dict = Depends(require_role("operations_manager", "nurse", "hospital_admin")),
     facility_id: uuid.UUID = Depends(get_facility_id),
 ):
     filters = [NurseRoster.facility_id == facility_id]

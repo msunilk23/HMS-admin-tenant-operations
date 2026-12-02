@@ -21,7 +21,7 @@ async def list_departments(
     include_inactive: bool = False,
     session: AsyncSession = Depends(get_session),
     _: dict = Depends(require_role(
-        "receptionist", "nurse", "doctor", "billing_officer",
+        "operations_manager", "receptionist", "nurse", "doctor", "billing_officer",
         "hospital_admin", "super_admin",
     )),
 ):

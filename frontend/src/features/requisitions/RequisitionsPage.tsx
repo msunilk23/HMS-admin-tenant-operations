@@ -546,7 +546,7 @@ function IndentDetailModal({
 export default function RequisitionsPage() {
   const qc = useQueryClient()
   const user = useAuthStore(s => s.user)
-  const isAdmin = user?.role === 'hospital_admin' || user?.role === 'store_manager'
+  const isAdmin = user?.role === 'hospital_admin' || user?.role === 'store_manager' || user?.role === 'operations_manager'
 
   const [showAdd, setShowAdd] = useState(false)
   const [viewMine, setViewMine] = useState(!isAdmin)

@@ -101,6 +101,7 @@ const ALL_STAFF = ['hospital_admin', 'receptionist', 'nurse', 'doctor', 'lab_tec
 const PHARMACY_STOCK = ['pharmacist', 'store_manager', ...ADMIN]
 const PHARMACY_COUNT = [...PHARMACY_STOCK, 'auditor']
 const PROCUREMENT = ['store_manager', ...ADMIN]
+const OPS = ['operations_manager']
 
 /**
  * Menu grouping follows the usual HMS module layout: Front Office → Clinical → Diagnostics → Pharmacy →
@@ -115,12 +116,12 @@ export const NAV_TREE: NavEntry[] = [
     label: 'Front Office',
     icon: Building2,
     children: [
-      { kind: 'link', id: 'patients', label: 'Patients', to: '/patients', icon: Users, roles: CLINICAL },
+      { kind: 'link', id: 'patients', label: 'Patients', to: '/patients', icon: Users, roles: [...CLINICAL, ...OPS] },
       { kind: 'link', id: 'register-visit', label: 'Register Visit', to: '/register-visit', icon: UserPlus, roles: RECEPTION },
-      { kind: 'link', id: 'appointments', label: 'Appointments', to: '/appointments', icon: CalendarClock, roles: [...RECEPTION, 'nurse', 'doctor'], feature: 'appointments' },
-      { kind: 'link', id: 'doctor-disruptions', label: 'Doctor Disruptions', to: '/appointments/disruptions', icon: CalendarX2, roles: RECEPTION, feature: 'appointments' },
-      { kind: 'link', id: 'opd-queue', label: 'OPD Queue', to: '/queue', icon: ListOrdered, roles: [...RECEPTION, 'nurse'], feature: 'opd_queue' },
-      { kind: 'link', id: 'patient-routing', label: 'Patient Routing', to: '/routing', icon: Workflow, roles: ALL_STAFF },
+      { kind: 'link', id: 'appointments', label: 'Appointments', to: '/appointments', icon: CalendarClock, roles: [...RECEPTION, 'nurse', 'doctor', ...OPS], feature: 'appointments' },
+      { kind: 'link', id: 'doctor-disruptions', label: 'Doctor Disruptions', to: '/appointments/disruptions', icon: CalendarX2, roles: [...RECEPTION, ...OPS], feature: 'appointments' },
+      { kind: 'link', id: 'opd-queue', label: 'OPD Queue', to: '/queue', icon: ListOrdered, roles: [...RECEPTION, 'nurse', ...OPS], feature: 'opd_queue' },
+      { kind: 'link', id: 'patient-routing', label: 'Patient Routing', to: '/routing', icon: Workflow, roles: [...ALL_STAFF, ...OPS] },
     ],
   },
   {
@@ -205,9 +206,9 @@ export const NAV_TREE: NavEntry[] = [
         id: 'pharmacy-inventory',
         label: 'Stock',
         items: [
-          { kind: 'link', id: 'stock-quarantine', label: 'Stock Quarantine', to: '/pharmacy/quarantine', icon: ShieldAlert, roles: PHARMACY_STOCK, feature: 'pharmacy' },
-          { kind: 'link', id: 'recall-transfers', label: 'Recall & Transfers', to: '/pharmacy/operations', icon: ArrowLeftRight, roles: PHARMACY_STOCK, feature: 'pharmacy' },
-          { kind: 'link', id: 'inventory-counts', label: 'Inventory Counts', to: '/pharmacy/inventory-counts', icon: ClipboardCheck, roles: PHARMACY_COUNT, feature: 'pharmacy' },
+          { kind: 'link', id: 'stock-quarantine', label: 'Stock Quarantine', to: '/pharmacy/quarantine', icon: ShieldAlert, roles: [...PHARMACY_STOCK, ...OPS], feature: 'pharmacy' },
+          { kind: 'link', id: 'recall-transfers', label: 'Recall & Transfers', to: '/pharmacy/operations', icon: ArrowLeftRight, roles: [...PHARMACY_STOCK, ...OPS], feature: 'pharmacy' },
+          { kind: 'link', id: 'inventory-counts', label: 'Inventory Counts', to: '/pharmacy/inventory-counts', icon: ClipboardCheck, roles: [...PHARMACY_COUNT, ...OPS], feature: 'pharmacy' },
         ],
       },
     ],
@@ -218,9 +219,9 @@ export const NAV_TREE: NavEntry[] = [
     label: 'Inventory & Purchase',
     icon: ShoppingCart,
     children: [
-      { kind: 'link', id: 'indents', label: 'Indents', to: '/indent', icon: ClipboardList, roles: ALL_STAFF },
-      { kind: 'link', id: 'purchase-orders', label: 'Purchase Orders', to: '/admin/pharmacy/purchase-orders', icon: ShoppingCart, roles: PROCUREMENT },
-      { kind: 'link', id: 'goods-receipts', label: 'Goods Receipts', to: '/admin/pharmacy/goods-receipts', icon: PackagePlus, roles: PROCUREMENT },
+      { kind: 'link', id: 'indents', label: 'Indents', to: '/indent', icon: ClipboardList, roles: [...ALL_STAFF, ...OPS] },
+      { kind: 'link', id: 'purchase-orders', label: 'Purchase Orders', to: '/admin/pharmacy/purchase-orders', icon: ShoppingCart, roles: [...PROCUREMENT, ...OPS] },
+      { kind: 'link', id: 'goods-receipts', label: 'Goods Receipts', to: '/admin/pharmacy/goods-receipts', icon: PackagePlus, roles: [...PROCUREMENT, ...OPS] },
     ],
   },
   {
@@ -245,8 +246,8 @@ export const NAV_TREE: NavEntry[] = [
         items: [
           { kind: 'link', id: 'staff-users', label: 'Staff Users', to: '/admin/users', icon: IdCard, roles: ADMIN },
           { kind: 'link', id: 'doctor-registration', label: 'Doctor Registration', to: '/admin/doctors', icon: UserCog, roles: ADMIN },
-          { kind: 'link', id: 'doctor-schedules', label: 'Schedules & Slots', to: '/admin/doctors/schedules', icon: CalendarRange, roles: ADMIN },
-          { kind: 'link', id: 'nurse-roster-admin', label: 'Nurse Roster (manage)', to: '/admin/nurse-roster', icon: CalendarDays, roles: ADMIN, feature: 'nurse_roster' },
+          { kind: 'link', id: 'doctor-schedules', label: 'Schedules & Slots', to: '/admin/doctors/schedules', icon: CalendarRange, roles: [...ADMIN, ...OPS] },
+          { kind: 'link', id: 'nurse-roster-admin', label: 'Nurse Roster (manage)', to: '/admin/nurse-roster', icon: CalendarDays, roles: [...ADMIN, ...OPS], feature: 'nurse_roster' },
         ],
       },
       {

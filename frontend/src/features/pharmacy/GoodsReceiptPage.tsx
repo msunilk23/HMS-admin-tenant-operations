@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useViewOnly } from "@/hooks/useViewOnly";
+import { ViewOnlyBanner } from "@/components/shared/ViewOnlyBanner";
 import { goodsReceiptService } from "@/services/goodsReceiptService";
 import { purchaseOrderService } from "@/services/purchaseOrderService";
 import { masterDataService } from "@/services/masterDataService";
@@ -12,6 +14,7 @@ function money(value: string) {
 }
 
 export default function GoodsReceiptPage() {
+  const viewOnly = useViewOnly();
   const [selectedPo, setSelectedPo] = useState("");
   const [selectedGrn, setSelectedGrn] = useState("");
   const [selectedLocation, setSelectedLocation] = useState("");
@@ -118,7 +121,8 @@ export default function GoodsReceiptPage() {
           Receive approved purchase orders with batch and expiry details.
         </p>
       </div>
-      <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_420px] gap-5 items-start">
+      <ViewOnlyBanner />
+      <div className={`grid grid-cols-1 gap-5 items-start ${viewOnly ? "" : "xl:grid-cols-[minmax(0,1fr)_420px]"}`}>
         <section className="bg-white border border-gray-200 rounded-xl overflow-hidden">
           <div className="p-4 border-b border-gray-200">
             <h2 className="font-semibold">Receipts</h2>
@@ -155,6 +159,7 @@ export default function GoodsReceiptPage() {
             </div>
           )}
         </section>
+        {!viewOnly && (
         <section className="bg-white border border-gray-200 rounded-xl p-5 space-y-4">
           <h2 className="font-semibold">Receive purchase order</h2>
           <label className="block text-sm text-gray-700">
@@ -326,6 +331,7 @@ export default function GoodsReceiptPage() {
           )}
           {error && <p className="text-sm text-red-600">{error}</p>}
         </section>
+        )}
       </div>
     </div>
   );

@@ -22,9 +22,10 @@ from app.websocket.manager import ws_manager
 router = APIRouter()
 
 # Roles that can raise and view their own requisitions
-_ANY_TENANT_ROLE = ("hospital_admin", "doctor", "nurse", "receptionist", "pharmacist", "lab_technician", "store_manager")
+_ANY_TENANT_ROLE = ("hospital_admin", "doctor", "nurse", "receptionist", "pharmacist", "lab_technician", "store_manager",
+                    "operations_manager")
 # Roles that can view ALL requisitions and update status / amount / items
-_ADMIN_ROLES = ("hospital_admin", "store_manager")
+_ADMIN_ROLES = ("hospital_admin", "store_manager", "operations_manager")
 
 VALID_STATUSES = {"pending", "approved", "rejected", "fulfilled"}
 VALID_TO_LOCATIONS = {"Pharmacy", "General Store"}

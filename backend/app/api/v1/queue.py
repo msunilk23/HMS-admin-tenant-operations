@@ -331,7 +331,7 @@ async def list_queue(
     department_id: Optional[uuid.UUID] = Query(None),
     status_filter: Optional[str] = Query(None, alias="status"),
     session: AsyncSession = Depends(get_session),
-    _: dict = Depends(require_role("receptionist", "nurse", "doctor", "hospital_admin")),
+    _: dict = Depends(require_role("operations_manager", "receptionist", "nurse", "doctor", "hospital_admin")),
 ):
     """Returns today's queue, sorted by priority then token_no."""
     today_start = datetime.combine(date.today(), datetime.min.time()).replace(tzinfo=timezone.utc)
@@ -379,7 +379,7 @@ async def list_queue(
 @router.get("/summary", response_model=QueueSummaryRead)
 async def queue_summary(
     session: AsyncSession = Depends(get_session),
-    _: dict = Depends(require_role("receptionist", "nurse", "doctor", "hospital_admin")),
+    _: dict = Depends(require_role("operations_manager", "receptionist", "nurse", "doctor", "hospital_admin")),
 ):
     visits = (await session.execute(
         select(Visit).where(

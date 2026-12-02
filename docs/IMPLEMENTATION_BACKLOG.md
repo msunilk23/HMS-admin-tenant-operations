@@ -422,6 +422,22 @@ in the window can get two messages). (2) Times on the screen use the browser's t
 and reply webhooks against real MSG91 and Twilio accounts (runbook). (5) 0106 adds an FK on `appointments`; rehearse on
 staging data.
 
+### [x] A-12b Menu regrouping and Operations Manager role — done on main (2026-12-02)
+**Scope (agreed in chat):** regroup the menu into standard HMS modules (labels/grouping only); new role
+`operations_manager`: monitors operations, no clinical content, no billing/revenue (PO and stock values stay
+visible), manages doctor schedules & slots, doctor disruptions, nurse roster and indent approval.
+**Done:** menu regrouped (d62e5c8). Role added to the agreed endpoints only (exact allow-list test); dashboard
+returns no revenue/invoice figures for the role; migration 0107 grants view-only pharmacy stock and purchasing
+permissions; screens opened by the role hide their action buttons and show a "View only" note; Queue never loads
+invoices for it. Staff Users can create the role.
+**Follow-ups:** (1) WebSocket channels are not role-filtered: any staff token of the tenant can subscribe to any
+channel, including `pos:payment` (pre-existing, all roles). (2) Recall detail lists affected patients/dispensings
+(patient-safety list) under `PHARMACY_RECALL_VIEW`, which the role has. (3) No lab or pharmacy dispensing screen
+for the role (results and prescriptions are clinical); it sees lab and pharmacy workload as dashboard counts.
+(4) Goods Receipts shows the list only for the role (receipt detail sits in the receive form).
+(5) Pages that other non-writing roles open (nurse, doctor) still rely on the backend to refuse actions; only the
+operations manager gets the view-only treatment.
+
 ## Track A — Billing (weeks 3–6)
 
 ### [ ] A-13 Service/tariff master and rate plans — week 3

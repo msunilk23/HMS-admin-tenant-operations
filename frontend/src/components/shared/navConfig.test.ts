@@ -61,6 +61,17 @@ describe('navConfig RBAC filtering', () => {
     expect(leafLabels(tree)).toEqual(['Dashboard', 'Patients', 'Register Visit', 'Appointments', 'Doctor Disruptions', 'OPD Queue', 'Patient Routing', 'Indents'])
   })
 
+  it('operations manager sees operations, stock and purchasing, but no clinical, billing or settings screens', () => {
+    const tree = filterNavTree(NAV_TREE, ctx({ role: 'operations_manager', hasPermission: () => true }))
+    expect(domainLabels(tree)).toEqual(['Front Office', 'Pharmacy', 'Inventory & Purchase', 'Administration'])
+    expect(leafLabels(tree)).toEqual([
+      'Dashboard', 'Patients', 'Appointments', 'Doctor Disruptions', 'OPD Queue', 'Patient Routing',
+      'Stock Quarantine', 'Recall & Transfers', 'Inventory Counts',
+      'Indents', 'Purchase Orders', 'Goods Receipts',
+      'Schedules & Slots', 'Nurse Roster (manage)',
+    ])
+  })
+
   it('nurse sees Patients, Appointments, OPD Queue, Vitals, and Nurse Roster', () => {
     const tree = filterNavTree(NAV_TREE, ctx({ role: 'nurse' }))
     expect(leafLabels(tree)).toEqual(

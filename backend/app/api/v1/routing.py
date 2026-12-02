@@ -32,7 +32,7 @@ async def _read(route: PatientRoute, session: AsyncSession) -> PatientRouteRead:
 
 
 @router.get("/visits/{visit_id}/routing", response_model=PatientRouteRead)
-async def visit_routing(visit_id: uuid.UUID, session: AsyncSession = Depends(get_session), current_user: dict = Depends(require_role(*_READ_ROLES)), facility_id: uuid.UUID = Depends(get_facility_id)):
+async def visit_routing(visit_id: uuid.UUID, session: AsyncSession = Depends(get_session), current_user: dict = Depends(require_role("operations_manager", *_READ_ROLES)), facility_id: uuid.UUID = Depends(get_facility_id)):
     route = (await session.execute(select(PatientRoute).where(PatientRoute.visit_id == visit_id, PatientRoute.facility_id == facility_id))).scalar_one_or_none()
     if not route:
         raise HTTPException(status_code=404, detail="Routing journey not found")
@@ -45,7 +45,7 @@ async def visit_routing(visit_id: uuid.UUID, session: AsyncSession = Depends(get
 
 
 @router.get("/routing/steps", response_model=list[PatientRouteStepRead])
-async def list_route_steps(destination: str | None = Query(None), status: str | None = Query(None), session: AsyncSession = Depends(get_session), current_user: dict = Depends(require_role(*_READ_ROLES)), facility_id: uuid.UUID = Depends(get_facility_id)):
+async def list_route_steps(destination: str | None = Query(None), status: str | None = Query(None), session: AsyncSession = Depends(get_session), current_user: dict = Depends(require_role("operations_manager", *_READ_ROLES)), facility_id: uuid.UUID = Depends(get_facility_id)):
     role = current_user.get("role")
     if role == "doctor":
         raise HTTPException(status_code=403, detail="Doctors must request an authorized Visit routing summary")

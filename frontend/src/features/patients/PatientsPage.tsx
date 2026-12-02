@@ -3,8 +3,11 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { patientService } from '@/services/patientService'
 import type { Patient } from '@/types/common'
 import { RegisterPatientModal } from '@/components/shared/RegisterPatientModal'
+import { useViewOnly } from '@/hooks/useViewOnly'
+import { ViewOnlyBanner } from '@/components/shared/ViewOnlyBanner'
 
 export default function PatientsPage() {
+  const viewOnly = useViewOnly()
   const qc = useQueryClient()
   const [search, setSearch] = useState('')
   const [showInactive, setShowInactive] = useState(false)
@@ -33,7 +36,7 @@ export default function PatientsPage() {
           <h1 className="text-2xl font-semibold text-gray-900">Patient Registration</h1>
           <p className="text-sm text-gray-500 mt-0.5">Register new patients or search by UHID, name, or phone</p>
         </div>
-        <button
+        {!viewOnly && <button
           onClick={() => { setShowForm(true); setSelected(null) }}
           className="flex items-center gap-2 bg-primary text-white px-4 py-2 rounded-lg text-sm font-medium hover:bg-primary/90 transition-colors"
         >
@@ -41,8 +44,9 @@ export default function PatientsPage() {
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
           </svg>
           New Patient
-        </button>
+        </button>}
       </div>
+      <ViewOnlyBanner />
 
       {/* Search bar */}
       <div className="relative">
@@ -145,7 +149,7 @@ export default function PatientsPage() {
                   <dd className="font-medium text-gray-900 text-right max-w-xs">{value}</dd>
                 </div>
               ))}
-              <div className="pt-3">
+              {!viewOnly && <div className="pt-3">
                 <button
                   disabled={statusPending}
                   onClick={() => setStatus(selected)}
@@ -157,7 +161,7 @@ export default function PatientsPage() {
                 >
                   {statusPending ? 'Updating…' : selected.is_active ? 'Deactivate Patient' : 'Reactivate Patient'}
                 </button>
-              </div>
+              </div>}
             </dl>
           </div>
         </div>

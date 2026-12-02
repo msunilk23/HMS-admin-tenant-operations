@@ -28,7 +28,7 @@ async def _enrich(nd: NurseDepartment, session: AsyncSession) -> NurseDepartment
 @router.get("", response_model=List[NurseDepartmentRead])
 async def list_assignments(
     session: AsyncSession = Depends(get_session),
-    _: dict = Depends(require_role("hospital_admin", "super_admin", "nurse")),
+    _: dict = Depends(require_role("operations_manager", "hospital_admin", "super_admin", "nurse")),
 ):
     """List all nurse-department assignments for this tenant."""
     rows = (await session.execute(select(NurseDepartment))).scalars().all()

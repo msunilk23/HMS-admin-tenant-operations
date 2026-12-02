@@ -110,7 +110,7 @@ async def list_visits(
     department_id: Optional[uuid.UUID] = Query(None),
     open_only: bool = Query(False),
     session: AsyncSession = Depends(get_session),
-    current_user: dict = Depends(require_role(*ALLOWED_ROLES)),
+    current_user: dict = Depends(require_role("operations_manager", *ALLOWED_ROLES)),
 ):
     # Normalize so case/legacy-alias differences between frontend and backend
     # (e.g. "registered" vs "REGISTERED") never silently return an empty list.
@@ -225,7 +225,7 @@ async def list_visits(
 async def get_visit(
     visit_id: uuid.UUID,
     session: AsyncSession = Depends(get_session),
-    _: dict = Depends(require_role(*ALLOWED_ROLES)),
+    _: dict = Depends(require_role("operations_manager", *ALLOWED_ROLES)),
 ):
     visit = await session.get(Visit, visit_id)
     if not visit:
@@ -245,7 +245,7 @@ async def get_visit(
 async def get_visit_tat(
     visit_id: uuid.UUID,
     session: AsyncSession = Depends(get_session),
-    _: dict = Depends(require_role(*ALLOWED_ROLES)),
+    _: dict = Depends(require_role("operations_manager", *ALLOWED_ROLES)),
 ):
     """Return persisted operational timestamps and calculated TAT values."""
     visit = await session.get(Visit, visit_id)

@@ -169,6 +169,25 @@ appointment counts against slot capacity like a scheduled one).
 - Rescheduling queues `appt_rescheduled` and cancelling queues `appt_cancelled` (MSG91 via the outbox; sent only
   when the tenant has those templates). Walk-ins get no message.
 
+## Operations Manager role (`operations_manager`)
+
+Created by a hospital admin (`POST /api/v1/users`, Admin → Staff Users). Monitors operations; no clinical content,
+no billing or revenue; runs schedules, disruptions, nurse roster and indent approval. The exact endpoint list is
+asserted in `backend/tests/test_operations_manager_role.py`.
+
+- **Read only:** appointments (list, detail, history, slots), patients (list, detail; not `/history`), queue and
+  summary, visits (list, detail, TAT), routing steps and visit routing, feedback, departments, doctors, facilities,
+  staff users list, nurse departments.
+- **Manage:** `/doctor-schedules/*`, `/schedule-disruptions/*`, nurse roster (list, create, update, audit),
+  indents (raise, list, stats, approve status/items/amount).
+- **Pharmacy (permissions, migration 0107):** view-only inventory, stock ledger, quarantine, recalls, transfers,
+  inventory counts, purchase orders, goods receipts, suppliers, medicine catalogue. Not the dispensing queue,
+  retail, returns, pharmacy dashboard or reports.
+- **Never:** billing, consultations, prescriptions, vitals, lab orders/results, clinical alerts, integrations,
+  message templates, user management, settings.
+- `GET /api/v1/admin/stats` returns `revenue_today`, `revenue_total`, `invoices_paid_today`, `invoices_draft` as
+  `null` for this role (the queries are not run).
+
 ## Doctor disruptions (A-12)
 
 `/api/v1/schedule-disruptions` — receptionist and hospital_admin (a doctor may list their own). Screen: Front Desk →

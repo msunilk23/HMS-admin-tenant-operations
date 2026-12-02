@@ -179,7 +179,7 @@ async def list_patients(
     skip: int = 0,
     limit: int = Query(20, le=100),
     session: AsyncSession = Depends(get_session),
-    _: dict = Depends(require_role(*ALLOWED_ROLES)),
+    _: dict = Depends(require_role("operations_manager", *ALLOWED_ROLES)),
 ):
     stmt = select(Patient)
     if not include_inactive:
@@ -207,7 +207,7 @@ async def list_patients(
 async def get_patient(
     patient_id: uuid.UUID,
     session: AsyncSession = Depends(get_session),
-    _: dict = Depends(require_role(*ALLOWED_ROLES)),
+    _: dict = Depends(require_role("operations_manager", *ALLOWED_ROLES)),
 ):
     patient = await session.get(Patient, patient_id)
     if not patient:

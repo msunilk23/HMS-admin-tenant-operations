@@ -11,6 +11,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import apiClient from '@/services/apiClient'
 import { tenantService } from '@/services/tenantService'
 import { CopyButton } from '@/components/shared/CopyButton'
+import { useViewOnly } from '@/hooks/useViewOnly'
 
 interface StaffRole { role: string; count: number }
 interface DeptStat { name: string; total: number; completed: number; in_progress: number }
@@ -34,10 +35,11 @@ interface AdminStats {
   lab_rejected: number
   lab_pending: number
   lab_total: number
-  revenue_today: number
-  revenue_total: number
-  invoices_paid_today: number
-  invoices_draft: number
+  // null for roles that may not see billing or revenue (operations manager)
+  revenue_today: number | null
+  revenue_total: number | null
+  invoices_paid_today: number | null
+  invoices_draft: number | null
 }
 
 interface IndentStats {
@@ -61,6 +63,7 @@ const ROLE_LABELS: Record<string, string> = {
   billing_officer: 'Billing',
   hospital_admin: 'Admin',
   store_manager: 'Store Manager',
+  operations_manager: 'Operations Manager',
   super_admin: 'Super Admin',
 }
 
@@ -156,6 +159,7 @@ function DisplayBoardCard() {
 }
 
 export default function AdminDashboard() {
+  const viewOnly = useViewOnly()
   const [indentPeriod, setIndentPeriod] = useState<'week' | 'month' | 'year'>('month')
 
   const { data: s, isLoading, dataUpdatedAt } = useQuery<AdminStats>({
@@ -193,6 +197,7 @@ export default function AdminDashboard() {
     )
   }
 
+  const showMoney = s.revenue_today !== null && s.revenue_today !== undefined
   const opdRate = s.visits_today > 0 ? Math.round((s.visits_completed_today / s.visits_today) * 100) : 0
   const apptCancelRate = s.appointments_today > 0
     ? Math.round((s.appointments_cancelled_today / s.appointments_today) * 100) : 0
@@ -249,21 +254,35 @@ export default function AdminDashboard() {
             </svg>
           }
         />
-        <KPICard
-          label="Revenue Today"
-          value={fmtCurrency(s.revenue_today)}
-          sub={`All-time: ${fmtCurrency(s.revenue_total)} · ${s.invoices_paid_today} paid today`}
-          accent="bg-amber-50"
-          icon={
-            <svg className="w-5 h-5 text-amber-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M17 9V7a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2m2 4h10a2 2 0 002-2v-6a2 2 0 00-2-2H9a2 2 0 00-2 2v6a2 2 0 002 2zm7-5a2 2 0 11-4 0 2 2 0 014 0z" />
-            </svg>
-          }
-        />
+        {showMoney ? (
+          <KPICard
+            label="Revenue Today"
+            value={fmtCurrency(s.revenue_today ?? 0)}
+            sub={`All-time: ${fmtCurrency(s.revenue_total ?? 0)} · ${s.invoices_paid_today} paid today`}
+            accent="bg-amber-50"
+            icon={
+              <svg className="w-5 h-5 text-amber-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M17 9V7a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2m2 4h10a2 2 0 002-2v-6a2 2 0 00-2-2H9a2 2 0 00-2 2v6a2 2 0 002 2zm7-5a2 2 0 11-4 0 2 2 0 014 0z" />
+              </svg>
+            }
+          />
+        ) : (
+          <KPICard
+            label="Appointments Today"
+            value={s.appointments_today}
+            sub={`${s.appointments_completed_today} completed · ${s.appointments_cancelled_today} cancelled`}
+            accent="bg-amber-50"
+            icon={
+              <svg className="w-5 h-5 text-amber-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />
+              </svg>
+            }
+          />
+        )}
       </div>
 
-      {/* Row 2: Service status panels */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+      {/* Row 2: Service status panels (Billing only for roles that may see money) */}
+      <div className={`grid grid-cols-1 gap-4 ${showMoney ? 'md:grid-cols-3' : 'md:grid-cols-2'}`}>
 
         {/* Pharmacy */}
         <div className="bg-white rounded-xl border border-gray-200 p-5 shadow-sm">
@@ -346,42 +365,44 @@ export default function AdminDashboard() {
         </div>
 
         {/* Billing */}
-        <div className="bg-white rounded-xl border border-gray-200 p-5 shadow-sm">
-          <div className="flex items-center justify-between mb-4">
-            <div className="flex items-center gap-2">
-              <svg className="w-4 h-4 text-green-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M9 7h6m0 10v-3m-3 3h.01M9 17h.01M9 14h.01M12 14h.01M15 11h.01M12 11h.01M9 11h.01M7 21h10a2 2 0 002-2V5a2 2 0 00-2-2H7a2 2 0 00-2 2v14a2 2 0 002 2z" />
-              </svg>
-              <span className="text-sm font-semibold text-gray-700">Billing</span>
+        {showMoney && (
+          <div className="bg-white rounded-xl border border-gray-200 p-5 shadow-sm">
+            <div className="flex items-center justify-between mb-4">
+              <div className="flex items-center gap-2">
+                <svg className="w-4 h-4 text-green-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M9 7h6m0 10v-3m-3 3h.01M9 17h.01M9 14h.01M12 14h.01M15 11h.01M12 11h.01M9 11h.01M7 21h10a2 2 0 002-2V5a2 2 0 00-2-2H7a2 2 0 00-2 2v14a2 2 0 002 2z" />
+                </svg>
+                <span className="text-sm font-semibold text-gray-700">Billing</span>
+              </div>
+              <span className="text-xs bg-green-50 text-green-700 px-2 py-0.5 rounded-full font-medium">{s.invoices_paid_today} paid today</span>
             </div>
-            <span className="text-xs bg-green-50 text-green-700 px-2 py-0.5 rounded-full font-medium">{s.invoices_paid_today} paid today</span>
+            <div className="space-y-0.5">
+              <div className="flex justify-between items-center py-2 border-b border-gray-50">
+                <span className="text-xs text-gray-600">Revenue Today</span>
+                <span className="text-sm font-bold text-green-700">{fmtCurrency(s.revenue_today ?? 0)}</span>
+              </div>
+              <div className="flex justify-between items-center py-2 border-b border-gray-50">
+                <span className="text-xs text-gray-600">All-time Revenue</span>
+                <span className="text-sm font-bold text-gray-800">{fmtCurrency(s.revenue_total ?? 0)}</span>
+              </div>
+              <div className="flex justify-between items-center py-2 border-b border-gray-50">
+                <span className="text-xs text-gray-600">Invoices Paid Today</span>
+                <span className="text-sm font-bold text-green-700">{s.invoices_paid_today}</span>
+              </div>
+              <div className="flex justify-between items-center py-2">
+                <span className="text-xs text-gray-600">Pending Invoices (draft)</span>
+                <span className={`text-sm font-bold ${(s.invoices_draft ?? 0) > 0 ? 'text-amber-700' : 'text-gray-400'}`}>
+                  {s.invoices_draft}
+                </span>
+              </div>
+            </div>
+            {(s.invoices_draft ?? 0) > 5 && (
+              <p className="mt-2 text-xs text-amber-700 bg-amber-50 rounded-lg px-3 py-1.5">
+                ⚠ {s.invoices_draft} invoices in draft — revenue not yet collected
+              </p>
+            )}
           </div>
-          <div className="space-y-0.5">
-            <div className="flex justify-between items-center py-2 border-b border-gray-50">
-              <span className="text-xs text-gray-600">Revenue Today</span>
-              <span className="text-sm font-bold text-green-700">{fmtCurrency(s.revenue_today)}</span>
-            </div>
-            <div className="flex justify-between items-center py-2 border-b border-gray-50">
-              <span className="text-xs text-gray-600">All-time Revenue</span>
-              <span className="text-sm font-bold text-gray-800">{fmtCurrency(s.revenue_total)}</span>
-            </div>
-            <div className="flex justify-between items-center py-2 border-b border-gray-50">
-              <span className="text-xs text-gray-600">Invoices Paid Today</span>
-              <span className="text-sm font-bold text-green-700">{s.invoices_paid_today}</span>
-            </div>
-            <div className="flex justify-between items-center py-2">
-              <span className="text-xs text-gray-600">Pending Invoices (draft)</span>
-              <span className={`text-sm font-bold ${s.invoices_draft > 0 ? 'text-amber-700' : 'text-gray-400'}`}>
-                {s.invoices_draft}
-              </span>
-            </div>
-          </div>
-          {s.invoices_draft > 5 && (
-            <p className="mt-2 text-xs text-amber-700 bg-amber-50 rounded-lg px-3 py-1.5">
-              ⚠ {s.invoices_draft} invoices in draft — revenue not yet collected
-            </p>
-          )}
-        </div>
+        )}
       </div>
 
       {/* Row 3: Department performance table */}
@@ -549,7 +570,7 @@ export default function AdminDashboard() {
       </div>
 
       {/* Row 6: Public display board credential */}
-      <DisplayBoardCard />
+      {!viewOnly && <DisplayBoardCard />}
     </div>
   )
 }

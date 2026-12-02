@@ -9,6 +9,8 @@
 import { useState, useCallback, useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import { useViewOnly } from '@/hooks/useViewOnly'
+import { ViewOnlyBanner } from '@/components/shared/ViewOnlyBanner'
 import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
@@ -831,6 +833,7 @@ function SlotGrid({
 
 export default function AppointmentsPage() {
   const qc = useQueryClient()
+  const viewOnly = useViewOnly()
   const [selectedDate, setSelectedDate] = useState<string>(format(new Date(), 'yyyy-MM-dd'))
   const [filterDoctorId, setFilterDoctorId] = useState<string>('')
   const [showBook, setShowBook] = useState(false)
@@ -900,13 +903,14 @@ export default function AppointmentsPage() {
           <h1 className="text-xl font-semibold text-gray-900">Appointments</h1>
           <p className="text-sm text-gray-500 mt-0.5">Schedule, manage and check-in patients</p>
         </div>
-        <button
+        {!viewOnly && <button
           onClick={() => setShowBook(true)}
           className="px-4 py-2 bg-primary text-white rounded-lg text-sm font-medium hover:bg-primary/90"
         >
           + Book Appointment
-        </button>
+        </button>}
       </div>
+      <div className="mb-4"><ViewOnlyBanner /></div>
 
       {/* Date navigator */}
       <div className="flex items-center gap-4 mb-5">
@@ -979,12 +983,12 @@ export default function AppointmentsPage() {
           ) : appointments.length === 0 ? (
             <div className="border border-dashed border-gray-200 rounded-xl py-16 text-center">
               <p className="text-gray-400 text-sm">No appointments for this day</p>
-              <button
+              {!viewOnly && <button
                 onClick={() => setShowBook(true)}
                 className="mt-3 text-sm text-primary hover:underline"
               >
                 Book the first one →
-              </button>
+              </button>}
             </div>
           ) : (
             <div className="space-y-2">
@@ -1022,7 +1026,7 @@ export default function AppointmentsPage() {
 
                   {/* Actions */}
                   <div className="flex items-center gap-2 flex-shrink-0">
-                    {(appt.status === 'scheduled' || appt.status === 'confirmed') && (
+                    {!viewOnly && (appt.status === 'scheduled' || appt.status === 'confirmed') && (
                       <>
                         <button
                           onClick={() => setCheckInAppt(appt)}

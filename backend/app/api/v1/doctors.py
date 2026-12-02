@@ -48,7 +48,7 @@ async def list_doctors(
     department_id: Optional[uuid.UUID] = None,
     session: AsyncSession = Depends(get_session),
     _: dict = Depends(require_role(
-        "receptionist", "nurse", "doctor", "billing_officer",
+        "operations_manager", "receptionist", "nurse", "doctor", "billing_officer",
         "hospital_admin", "super_admin",
     )),
 ):
@@ -245,7 +245,7 @@ async def get_doctor(
     doctor_id: uuid.UUID,
     session: AsyncSession = Depends(get_session),
     _: dict = Depends(require_role(
-        "receptionist", "nurse", "doctor", "hospital_admin", "super_admin",
+        "operations_manager", "receptionist", "nurse", "doctor", "hospital_admin", "super_admin",
     )),
 ):
     doctor = await session.get(Doctor, doctor_id)

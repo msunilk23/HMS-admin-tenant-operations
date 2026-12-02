@@ -114,7 +114,7 @@ async def list_appointments(
     appt_status: Optional[str] = Query(None, alias="status"),
     session: AsyncSession = Depends(get_session),
     _: dict = Depends(require_role(
-        "receptionist", "nurse", "doctor", "hospital_admin",
+        "operations_manager", "receptionist", "nurse", "doctor", "hospital_admin",
     )),
 ):
     stmt = select(Appointment).order_by(Appointment.slot_time)
@@ -144,7 +144,7 @@ async def get_slots(
     facility_id: Optional[uuid.UUID] = None,
     session: AsyncSession = Depends(get_session),
     _: dict = Depends(require_role(
-        "receptionist", "hospital_admin",
+        "operations_manager", "receptionist", "hospital_admin",
     )),
 ):
     _, generated = await available_slots(session, doctor_id, slot_date, tenant_schema=_.get("tenant_schema"),
@@ -315,7 +315,7 @@ async def get_appointment(
     appt_id: uuid.UUID,
     session: AsyncSession = Depends(get_session),
     _: dict = Depends(require_role(
-        "receptionist", "nurse", "doctor", "hospital_admin",
+        "operations_manager", "receptionist", "nurse", "doctor", "hospital_admin",
     )),
 ):
     appt = await session.get(Appointment, appt_id)
@@ -329,7 +329,7 @@ async def appointment_status_history(
     appt_id: uuid.UUID,
     session: AsyncSession = Depends(get_session),
     _: dict = Depends(require_role(
-        "receptionist", "nurse", "doctor", "hospital_admin",
+        "operations_manager", "receptionist", "nurse", "doctor", "hospital_admin",
     )),
 ):
     """Status changes of one appointment, oldest first (A-07)."""

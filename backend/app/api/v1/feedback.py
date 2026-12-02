@@ -62,7 +62,7 @@ async def get_visit_feedback(
 @router.get("", response_model=List[FeedbackRead])
 async def list_feedback(
     session: AsyncSession = Depends(get_session),
-    _: dict = Depends(require_role("hospital_admin", "super_admin")),
+    _: dict = Depends(require_role("operations_manager", "hospital_admin", "super_admin")),
 ):
     return (await session.execute(
         select(Feedback).order_by(Feedback.submitted_at.desc())
