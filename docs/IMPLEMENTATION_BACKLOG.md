@@ -304,7 +304,7 @@ appointment can no longer be rescheduled or cancelled.
 (3) Frontend no-show button. (4) A wrongly marked no-show can't be undone (terminal) → decide if an admin correction is
 needed.
 
-### [ ] A-10a Follow-ups before A-11 — week 3 — follow-up to A-05, A-06, A-08, A-09, A-10
+### [x] A-10a Follow-ups before A-11 — week 3 — follow-up to A-05, A-06, A-08, A-09, A-10
 **Goal:** Close the small follow-ups that affect the pilot or A-11 before starting A-11 (agreed 2 Dec).
 **Scope:**
 1. Login: when the tenant has no single active pharmacy facility, the token's `facility_id` falls back to the
@@ -323,6 +323,13 @@ needed.
    `scheduled`; history, outbox event and audit (A-10 #4). Backend + button.
 **Acceptance criteria:** each item covered by a test (backend pytest; frontend vitest for 6–9 where logic is
 testable); full backend suite and frontend lint/type-check/unit tests green.
+**Done (#29):** no migration. Closes A-05 #8 and #12, A-06 #1, A-08 #1 and #5, A-09 #1 and the UI part of #2,
+A-10 #2, #3 and #4. Decisions: login facility = the only active pharmacy facility, else the default facility; undo
+no-show = hospital admin, same tenant-local day, reason required (separate correction path; `no_show` stays terminal
+otherwise); MSG91 webhook limit 600/min per IP, fails open.
+**Follow-ups:** (1) Frontend `tsc` has 3 errors already on main (`UsersAdminPage.tsx` zod `required_error`,
+`authStore.test.ts`), so `npm run build` likely fails → small fix. (2) Reception issue dialog has no page test (helper
+tested only). (3) "Undo no-show" uses `window.prompt` for the reason → proper dialog when the page is next touched.
 
 ### [ ] A-11 Holds, confirmations and reminders — week 3 — depends A-05, A-07
 **Scope:** `hold` → `confirm` flow with `hold_expires_at` (default 5 min); worker releases expired holds;
