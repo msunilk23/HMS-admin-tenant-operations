@@ -30,6 +30,8 @@ from app.models.tenant.appointment import Appointment, AppointmentStatusHistory
 from app.models.tenant.facility import Facility
 from app.models.tenant.audit_log import AuditLog
 from app.models.tenant.doctor import Doctor
+from app.models.tenant.doctor_schedule import DoctorSchedule
+from app.models.tenant.doctor_schedule_exception import DoctorScheduleException
 from app.models.tenant.invoice import Invoice
 from app.models.tenant.patient import Patient
 from app.models.tenant.queue_token import QueueToken
@@ -49,6 +51,8 @@ _TABLES = [
     Facility.__table__,  # A-06: schedules/appointments reference facilities
     Appointment.__table__,
     AppointmentStatusHistory.__table__,  # A-07: status changes are recorded
+    DoctorSchedule.__table__,  # A-09: walk-ins are booked into the doctor's session
+    DoctorScheduleException.__table__,
     Visit.__table__,
     QueueToken.__table__,
     TokenCounter.__table__,

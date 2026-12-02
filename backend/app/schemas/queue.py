@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime
 from typing import Literal, Optional
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class QueueTokenCreate(BaseModel):
@@ -14,6 +14,9 @@ class QueueTokenCreate(BaseModel):
     priority: Literal["normal", "senior_citizen", "pregnant", "disabled", "urgent", "emergency"] = "normal"
     priority_reason: Optional[str] = None
     waive_fee: bool = False            # True = follow-up within 7 days, skip invoice/Razorpay
+    # A-09: a walk-in (doctor, no appointment) for a session whose slots and overflow are full is
+    # refused (409 walkin_session_full) unless the receptionist gives a reason; the override is audited.
+    walkin_override_reason: Optional[str] = Field(None, max_length=500)
 
 
 class QueueTokenRead(BaseModel):

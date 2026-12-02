@@ -138,6 +138,7 @@ async def update_doctor_schedule(
         end_time=values.get("end_time", schedule.end_time),
         slot_duration_minutes=values.get("slot_duration_minutes", schedule.slot_duration_minutes),
         capacity=values.get("capacity", schedule.capacity),
+        overflow_capacity=values.get("overflow_capacity", schedule.overflow_capacity),
         effective_from=values.get("effective_from", schedule.effective_from),
         effective_to=values.get("effective_to", schedule.effective_to),
         room=values.get("room", schedule.room), appointment_type=values.get("appointment_type", schedule.appointment_type),
