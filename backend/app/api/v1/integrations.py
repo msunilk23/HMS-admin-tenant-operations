@@ -25,7 +25,7 @@ from app.models.public.tenant_integration import TenantProviderAuditEvent, Tenan
 from app.models.public.user import Tenant
 from app.models.tenant.invoice import Invoice, Payment, invoice_status_for_payment
 from app.integrations.twilio import twilio_signature
-from app.services.notification_webhooks import apply_msg91_reports, apply_status_report
+from app.services.notification_webhooks import apply_msg91_reports, apply_status_report, apply_twilio_reply
 from app.services.outbox import emit_invoice_paid
 from app.worker.outbox_consumer import quoted_schema
 from app.services.tenant_integration_service import (
@@ -444,9 +444,21 @@ async def _apply_status_report(tenant_schema: str, message_id: str, status_value
         tenant_schema_var.reset(token)
 
 
+async def _apply_twilio_reply(tenant_schema: str, original_message_id: str, code: str) -> bool:
+    token = tenant_schema_var.set(tenant_schema)
+    try:
+        async with AsyncSessionLocal() as tenant_session:
+            await tenant_session.execute(text(f"SET search_path TO {quoted_schema(tenant_schema)}, public"))
+            changed = await apply_twilio_reply(tenant_session, original_message_id, code)
+            await tenant_session.commit()
+            return changed
+    finally:
+        tenant_schema_var.reset(token)
+
+
 @webhook_router.post("/webhooks/twilio/{integration_endpoint_id}")
 async def twilio_webhook(integration_endpoint_id: str, request: Request):
-    """Twilio message status callbacks (A-05b).
+    """Twilio message status callbacks (A-05b) and WhatsApp button replies (A-12).
 
     The tenant comes from the endpoint ID in the URL; ``X-Twilio-Signature`` must match the connection's auth
     token over the public URL (``PUBLIC_BASE_URL`` + path) and the form fields. Bodies contain phone numbers and
@@ -472,8 +484,12 @@ async def twilio_webhook(integration_endpoint_id: str, request: Request):
         provided.encode(), twilio_signature(target.auth_token, url, params).encode()
     ):
         raise HTTPException(status_code=403, detail="Invalid signature")
-    message_id, status_value = params.get("MessageSid", ""), params.get("MessageStatus", "")
     changed = False
-    if message_id and status_value:
-        changed = await _apply_status_report(target.tenant_schema, message_id, status_value)
+    if params.get("ButtonPayload") and params.get("OriginalRepliedMessageSid"):     # A-12: button reply
+        changed = await _apply_twilio_reply(target.tenant_schema, params["OriginalRepliedMessageSid"],
+                                            params["ButtonPayload"])
+    else:
+        message_id, status_value = params.get("MessageSid", ""), params.get("MessageStatus", "")
+        if message_id and status_value:
+            changed = await _apply_status_report(target.tenant_schema, message_id, status_value)
     return {"status": "ok", "processed": int(bool(changed))}

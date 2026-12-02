@@ -12,6 +12,7 @@ from app.api.v1.integrations import router as integrations_router, webhook_route
 from app.api.v1.doctors import router as doctors_router
 from app.api.v1.facilities import router as facilities_router
 from app.api.v1.doctor_schedules import router as doctor_schedules_router
+from app.api.v1.disruptions import router as disruptions_router
 from app.api.v1.lab import router as lab_router
 from app.api.v1.nurse_departments import router as nurse_departments_router
 from app.api.v1.nurse_roster import router as nurse_roster_router
@@ -55,6 +56,7 @@ api_router.include_router(doctor_schedules_router, prefix="/doctor-schedules", t
 api_router.include_router(integrations_router, prefix="/integrations", tags=["integrations"], **_tenant_guard)
 api_router.include_router(integrations_webhook_router, prefix="/integrations", tags=["integrations"])
 api_router.include_router(appointments_router, prefix="/appointments", tags=["appointments"], **_tenant_guard)
+api_router.include_router(disruptions_router, prefix="/schedule-disruptions", tags=["schedule-disruptions"], **_tenant_guard)
 api_router.include_router(queue_router, prefix="/queue", tags=["queue"], **_tenant_guard)
 api_router.include_router(visits_router, prefix="/visits", tags=["visits"], **_tenant_guard)
 api_router.include_router(routing_router, tags=["patient-routing"], **_tenant_guard)
