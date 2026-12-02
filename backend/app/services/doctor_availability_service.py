@@ -80,6 +80,7 @@ async def available_slots(
         Appointment.slot_time >= local_start.astimezone(timezone.utc),
         Appointment.slot_time < local_end.astimezone(timezone.utc),
         Appointment.status.notin_(["cancelled", "no_show"]),
+        Appointment.slot_kind == "slot",          # A-09: overflow walk-ins never use a slot
     ).group_by(Appointment.slot_time))).all()
     booked = {_as_utc(slot): count for slot, count in booked_rows}
     now = datetime.now(timezone.utc)

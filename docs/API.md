@@ -131,7 +131,7 @@ Field staff (`role=field_staff`, created by a hospital admin through `POST /api/
 | --- | --- |
 | `channel` | how it was booked: `desk` \| `phone` \| `web` \| `app` \| `home` |
 | `appt_type` | `opd` \| `walkin` \| `home` \| `tele` |
-| `slot_kind` | `slot` (normal) \| `overflow` (A-09); always `slot` for now |
+| `slot_kind` | `slot` (uses a slot's capacity) \| `overflow` (walk-in beyond the slots, A-09) |
 | `original_slot_time` | the first booked slot; kept when rescheduled |
 | `expected_time` | expected consultation time when the doctor is delayed (A-12); `null` = on time |
 | `hold_expires_at` | for `held` appointments (A-11); `null` otherwise |
@@ -154,6 +154,31 @@ appointment counts against slot capacity like a scheduled one).
   before A-07.
 - `GET /api/v1/appointments?date=` uses the tenant timezone and covers the whole local day (it used to stop at
   23:00 IST). Patients and doctors are loaded in two batched queries, not one per appointment.
+
+## Walk-ins through appointments (A-09)
+
+- Doctor schedules have `overflow_capacity` (create/update/read; integer ≥ 0, default 0): how many walk-ins a
+  session takes once its slots are full.
+- `POST /api/v1/queue` with a `doctor_id` and no `appointment_id` is a walk-in. It now also creates an appointment
+  (`appt_type=walkin`, `channel=desk`, `type=walkin`, status `checked_in`, booked by the receptionist), returned as
+  the token's `appointment_id` and linked to the visit:
+  1. the doctor's session in progress, else the next one today (a session fully blocked by schedule exceptions is
+     skipped); the earliest free slot that has not ended — the slot in progress counts — (`slot_kind=slot`);
+  2. no free slot → an overflow place while `overflow_capacity` allows (`slot_kind=overflow`, `slot_time` = arrival,
+     or the session start if the patient arrives before it);
+  3. overflow full → **409** with `detail = {"code": "walkin_session_full", "message", "schedule_id", "capacity",
+     "overflow_capacity"}`. Send `walkin_override_reason` (max 500 chars, not blank) to register anyway as overflow;
+     the reason goes to the appointment's status history and an audit entry (`WALKIN_OVERRIDE`). Receptionists and
+     hospital admins may override;
+  4. no session left today (or none scheduled) → registered as overflow at the arrival time without a capacity
+     check, at the receptionist's and doctor's discretion.
+  Unknown doctor → 404. Tokens with an `appointment_id` or without a doctor create no appointment.
+- Online availability and booking count only `slot_kind=slot` appointments, so walk-ins in slots make those slots
+  unavailable and overflow walk-ins never use a slot. Walk-ins and bookings lock the same schedule row, so together
+  they never exceed slot + overflow capacity.
+- The walk-in emits `appointment.booked` (with `slot_kind` and `walkin_outcome`: `slot` | `overflow` | `override` |
+  `unscheduled`) and `appointment.checked_in` (with visit and token). The visit now gets `facility_id` (the session's
+  facility, else the default facility).
 
 ## Patient Notifications (A-05)
 

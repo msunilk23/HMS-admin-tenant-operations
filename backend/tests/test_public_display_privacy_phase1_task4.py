@@ -37,6 +37,7 @@ from app.db.base import Base
 from app.models.tenant.audit_log import AuditLog
 from app.models.tenant.department import Department
 from app.models.tenant.doctor import Doctor
+from app.models.tenant.facility import Facility
 from app.models.tenant.invoice import Invoice
 from app.models.tenant.patient import Patient
 from app.models.tenant.queue_token import QueueToken
@@ -50,6 +51,7 @@ _TABLES = [
     Patient.__table__, Department.__table__, Doctor.__table__,
     Visit.__table__, QueueToken.__table__, TokenCounter.__table__,
     Invoice.__table__, AuditLog.__table__,
+    Facility.__table__,  # A-09: the visit takes the default facility
 ]
 
 

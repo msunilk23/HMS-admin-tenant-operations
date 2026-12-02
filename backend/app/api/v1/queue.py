@@ -31,7 +31,10 @@ from app.schemas.queue import CancelTokenRequest, QueueTokenCreate, QueueTokenRe
 from app.schemas.queue_summary import QueueStageSummary, QueueSummaryRead
 from app.services.audit_service import record_audit
 from app.services.queue_sla import queue_stage_summary
+from app.services.facility_service import default_facility
+from app.services.outbox import EventType, appointment_payload, emit_event
 from app.services.token_allocation import TokenAllocationConflict, allocate_and_create_token
+from app.services.walkin_booking import WalkInError, WalkInRefused, book_walkin
 from app.services.visit_workflow import VisitTransitionSource, VisitWorkflowService
 from app.websocket.manager import ws_manager
 
@@ -66,12 +69,40 @@ async def issue_token(
 
     now = datetime.now(timezone.utc)
 
+    # A-09: a walk-in for a doctor becomes an appointment in the doctor's session today
+    # (free slot, else overflow, else refused unless overridden with a reason).
+    appointment_id = payload.appointment_id
+    walkin = None
+    if payload.doctor_id and appointment_id is None:
+        walkin_doctor = await session.get(Doctor, payload.doctor_id)
+        if walkin_doctor is None:
+            raise HTTPException(status_code=404, detail="Doctor not found")
+        try:
+            walkin = await book_walkin(
+                session, patient=patient, doctor_id=walkin_doctor.id,
+                department_id=payload.department_id or walkin_doctor.department_id,
+                current_user=current_user, override_reason=payload.walkin_override_reason,
+            )
+        except WalkInRefused as exc:
+            await session.rollback()
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail={
+                "code": "walkin_session_full",
+                "message": exc.message,
+                "schedule_id": str(exc.schedule_id),
+                "capacity": exc.capacity,
+                "overflow_capacity": exc.overflow_capacity,
+            }) from exc
+        except WalkInError as exc:
+            await session.rollback()
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+        appointment_id = walkin.appointment.id
+
     def _build_token(token_no: int, token_scope: str, token_date) -> QueueToken:
         return QueueToken(
             id=uuid.uuid4(),
             patient_id=payload.patient_id,
             uhid=patient.uhid,
-            appointment_id=payload.appointment_id,
+            appointment_id=appointment_id,
             department_id=payload.department_id,
             doctor_id=payload.doctor_id,
             token_no=token_no,
@@ -119,13 +150,21 @@ async def issue_token(
     consultation_fee = float(doctor.consultation_fee) if doctor and doctor.consultation_fee else 0.0
     needs_payment = consultation_fee > 0 and not payload.waive_fee
 
+    # visits.facility_id is NOT NULL since 0092: the walk-in session's facility, else the default one.
+    if walkin is not None:
+        visit_facility_id = walkin.appointment.facility_id
+    else:
+        facility = await default_facility(session)
+        visit_facility_id = facility.id if facility else None
+
     # Canonical OPD lifecycle — not billing state.
     visit = Visit(
         id=uuid.uuid4(),
+        facility_id=visit_facility_id,
         patient_id=payload.patient_id,
         uhid=patient.uhid,
         doctor_id=payload.doctor_id,
-        appointment_id=payload.appointment_id,
+        appointment_id=appointment_id,
         department_id=payload.department_id,
         status=VisitStatus.REGISTERED.value,
         arrived_at=now,
@@ -146,6 +185,15 @@ async def issue_token(
         current_user.get("sub"),
         VisitTransitionSource.RECEPTION,
     )
+
+    if walkin is not None:
+        emit_event(session, EventType.APPOINTMENT_CHECKED_IN, ("appointment", walkin.appointment.id), {
+            **appointment_payload(walkin.appointment),
+            "visit_id": visit.id,
+            "token_id": token.id,
+            "token_no": token.token_no,
+            "queue_type": token.queue_type,
+        })
 
     # Auto-create Invoice with consultation fee line item
     invoice = None

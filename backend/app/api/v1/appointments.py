@@ -191,6 +191,7 @@ async def book_appointment(
                     Appointment.doctor_id == payload.doctor_id,
                     Appointment.slot_time == normalized_slot_time,
                     Appointment.status.notin_(["cancelled", "no_show"]),
+                    Appointment.slot_kind == "slot",   # A-09: overflow walk-ins never use a slot
                 )
             )
         )).scalar() or 0
@@ -312,6 +313,7 @@ async def reschedule_appointment(
         Appointment.slot_time == _normalize_utc(payload.slot_time),
         Appointment.id != appt.id,
         Appointment.status.notin_(["cancelled", "no_show"]),
+        Appointment.slot_kind == "slot",
     ))).scalar() or 0
     if booked_count >= matching_slot.capacity:
         raise HTTPException(status_code=409, detail="New slot capacity reached for this doctor")

@@ -19,6 +19,7 @@ class DoctorScheduleCreate(_StrictModel):
     end_time: time
     slot_duration_minutes: int = Field(ge=5, le=240)
     capacity: int = Field(ge=1)
+    overflow_capacity: int = Field(0, ge=0)   # A-09: walk-ins beyond the slots
     effective_from: date | None = None
     effective_to: date | None = None
     room: str | None = Field(None, max_length=100)
@@ -34,6 +35,8 @@ class DoctorScheduleCreate(_StrictModel):
             raise ValueError("effective_to cannot precede effective_from")
         if self.capacity > settings.SCHEDULE_MAX_CAPACITY:
             raise ValueError(f"capacity cannot exceed {settings.SCHEDULE_MAX_CAPACITY}")
+        if self.overflow_capacity > settings.SCHEDULE_MAX_CAPACITY:
+            raise ValueError(f"overflow_capacity cannot exceed {settings.SCHEDULE_MAX_CAPACITY}")
         return self
 
 
@@ -45,6 +48,7 @@ class DoctorScheduleUpdate(_StrictModel):
     end_time: time | None = None
     slot_duration_minutes: int | None = Field(None, ge=5, le=240)
     capacity: int | None = Field(None, ge=1)
+    overflow_capacity: int | None = Field(None, ge=0)
     effective_from: date | None = None
     effective_to: date | None = None
     room: str | None = Field(None, max_length=100)
@@ -63,6 +67,7 @@ class DoctorScheduleRead(_StrictModel):
     end_time: time
     slot_duration_minutes: int
     capacity: int
+    overflow_capacity: int
     effective_from: date | None
     effective_to: date | None
     room: str | None
