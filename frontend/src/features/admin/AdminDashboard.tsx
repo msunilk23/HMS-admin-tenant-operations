@@ -10,6 +10,7 @@ import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import apiClient from '@/services/apiClient'
 import { tenantService } from '@/services/tenantService'
+import { CopyButton } from '@/components/shared/CopyButton'
 
 interface StaffRole { role: string; count: number }
 interface DeptStat { name: string; total: number; completed: number; in_progress: number }
@@ -102,8 +103,6 @@ function SkeletonCard({ h = 'h-32' }: { h?: string }) {
 
 function DisplayBoardCard() {
   const qc = useQueryClient()
-  const [copied, setCopied] = useState(false)
-
   const { data, isLoading } = useQuery({
     queryKey: ['display-token'],
     queryFn: () => tenantService.getDisplayToken(),
@@ -115,13 +114,6 @@ function DisplayBoardCard() {
   })
 
   const fullUrl = data ? `${window.location.origin}${data.display_url_path}` : ''
-
-  const copyUrl = async () => {
-    if (!fullUrl) return
-    await navigator.clipboard.writeText(fullUrl)
-    setCopied(true)
-    setTimeout(() => setCopied(false), 2000)
-  }
 
   return (
     <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-5">
@@ -139,12 +131,11 @@ function DisplayBoardCard() {
             className="flex-1 border border-gray-300 rounded-lg px-3 py-2 text-xs text-gray-600 bg-gray-50"
           />
           <div className="flex gap-2 shrink-0">
-            <button
-              onClick={copyUrl}
+            <CopyButton
+              text={fullUrl}
+              label="Copy URL"
               className="px-3 py-2 rounded-lg border border-gray-300 text-xs font-medium text-gray-700 hover:bg-gray-50"
-            >
-              {copied ? 'Copied!' : 'Copy URL'}
-            </button>
+            />
             <button
               onClick={() => {
                 if (confirm('Rotating will immediately disconnect any TV boards using the current URL. Continue?')) rotate()

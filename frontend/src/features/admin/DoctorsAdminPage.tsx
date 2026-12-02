@@ -10,6 +10,7 @@ import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
 import type { Department, Doctor } from '@/types/common'
 import { departmentService, doctorService } from '@/services/clinicalService'
+import { CopyButton } from '@/components/shared/CopyButton'
 
 // ── Zod schemas ───────────────────────────────────────────────────────────────
 
@@ -115,7 +116,7 @@ function DoctorResetModal({ doctor, onClose }: { doctor: Doctor; onClose: () => 
       {result ? (
         <div className="space-y-4">
           <p className="text-sm text-gray-700">The old sessions were terminated. The doctor must change this password at next login.</p>
-          <div className="flex gap-2"><code className="flex-1 bg-gray-100 rounded px-3 py-2 font-mono select-all">{result.temporary_password}</code><button type="button" onClick={() => void navigator.clipboard.writeText(result.temporary_password)} className="bg-gray-900 text-white rounded px-3 text-sm">Copy</button></div>
+          <div className="flex gap-2"><code className="flex-1 bg-gray-100 rounded px-3 py-2 font-mono select-all">{result.temporary_password}</code><CopyButton text={result.temporary_password} ariaLabel="Copy temporary password" className="bg-gray-900 text-white rounded px-3 text-sm" /></div>
           <p className="text-xs text-gray-500">Delivery: {result.delivery_status}. Phone: {result.phone ?? 'not registered'}.</p>
           <button type="button" onClick={onClose} className="w-full bg-primary text-white rounded-lg py-2 text-sm">Done</button>
         </div>

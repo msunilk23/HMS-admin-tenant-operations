@@ -5,6 +5,7 @@
 import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import apiClient from '@/services/apiClient'
+import { CopyButton } from '@/components/shared/CopyButton'
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -377,17 +378,10 @@ function CreateTenantModal({
   const [contactPhone, setContactPhone] = useState('')
   const [plan, setPlan] = useState('starter')
   const [createdTenant, setCreatedTenant] = useState<CreateTenantResponse | null>(null)
-  const [copied, setCopied] = useState<string | null>(null)
 
   const handleNameChange = (v: string) => {
     setHospitalName(v)
     if (!schemaTouched) setSchemaName(toSchemaName(v))
-  }
-
-  const copy = (text: string, label: string) => {
-    navigator.clipboard.writeText(text)
-    setCopied(label)
-    setTimeout(() => setCopied(null), 2000)
   }
 
   const create = useMutation({
@@ -442,12 +436,11 @@ function CreateTenantModal({
                       <p className="text-xs text-gray-400">{label}</p>
                       <p className="font-mono text-sm font-medium text-gray-900">{value}</p>
                     </div>
-                    <button
-                      onClick={() => copy(value, label)}
+                    <CopyButton
+                      text={value}
+                      ariaLabel={`Copy ${label}`}
                       className="text-xs text-primary hover:underline font-medium"
-                    >
-                      {copied === label ? 'Copied!' : 'Copy'}
-                    </button>
+                    />
                   </div>
                 ))}
               </div>
@@ -671,13 +664,11 @@ function TenantDetailPanel({
                   <p className="text-sm font-medium text-gray-900">Temporary password generated</p>
                   <div className="flex items-center gap-2">
                     <code className="flex-1 bg-gray-100 rounded px-2 py-1.5 text-sm font-mono select-all">{resetResult.temporary_password}</code>
-                    <button
-                      type="button"
-                      onClick={() => void navigator.clipboard.writeText(resetResult.temporary_password)}
+                    <CopyButton
+                      text={resetResult.temporary_password}
+                      ariaLabel="Copy temporary password"
                       className="px-3 py-1.5 bg-gray-900 text-white rounded text-xs font-medium hover:bg-gray-700"
-                    >
-                      Copy
-                    </button>
+                    />
                   </div>
                   <p className="text-xs text-amber-800">Existing sessions were terminated. The administrator must change this password at next login.</p>
                   <button
