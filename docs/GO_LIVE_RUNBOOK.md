@@ -1,0 +1,115 @@
+# HMS go-live runbook
+
+Everything that must be done **outside the code** before the pilot (G3, 18 Jan) and cutover (G4, 5 Feb).
+Collected from the follow-ups of A-04 to A-10b in `docs/IMPLEMENTATION_BACKLOG.md`; keep this file current
+when a task adds a setup step. Tick items per environment (staging, then production).
+
+Deployment model: standalone (systemd services behind nginx, native PostgreSQL and Redis; see `CLAUDE.md`).
+
+---
+
+## 1. Server and processes
+
+- [ ] **API service.** Run `uvicorn app.main:app` from `backend/` with the production `.env` as a systemd service
+      behind nginx. *There is no API unit file in `infra/systemd/` yet — only the worker's; add one (copy the
+      worker unit's user, working directory and `EnvironmentFile`).*
+- [ ] **Worker service (required).** Install and enable `infra/systemd/hms-worker.service`
+      (`systemctl enable --now hms-worker`). Without the worker **no patient message is sent** (appointment,
+      OTP, prescription), patient routes never expire, no-shows are never marked and dead notifications are never
+      failed. Exactly one worker per environment is enough; several are safe (jobs take an advisory lock).
+- [ ] **Redis** running. OTP send/verify and field-staff login **fail closed** (503) without Redis; the other
+      rate limits fail open.
+- [ ] **`.env`** (never commit it): `SECRET_KEY` (long random; patient and field tokens derive their keys from it,
+      so rotating it signs everyone out), `DATABASE_URL`, `REDIS_URL`, `PUBLIC_BASE_URL` (the public https origin,
+      used in patient document links — without it, prescription links cannot be sent).
+- [ ] **Frontend** built with `npm ci && npm run build` (green since A-10b) and served by nginx.
+- [ ] **CI.** `.github/workflows/task7-e2e.yml` only runs on manual dispatch and its last runs failed (Nov 29).
+      Make it green and run it on pull requests before the pilot, so build/type errors are caught (A-10b found
+      `npm run build` had been failing on main).
+
+## 2. Database and migrations
+
+- [ ] **Backup before every migration run** (`pg_dump` of the HMS database).
+- [ ] **Rehearse on a copy of staging data first**: `alembic upgrade head` (public, then every tenant schema).
+      Migration **0100** rewrites facility ids into one default facility per tenant; a unique constraint that
+      includes `facility_id` with rows under two old ids would fail it — the rehearsal shows this before production.
+- [ ] **Never downgrade past 0099 on production**: its downgrade drops `prescriptions.consultation_id`,
+      `doctor_id` and `status`, even where they existed before 0099.
+- [ ] After upgrading: `alembic heads` shows a single head and `alembic current` shows it for every tenant.
+- [ ] Users signed in before 0100 may carry an old pharmacy facility id in their token until it expires or they
+      sign in again — ask staff to sign out and in after the cutover migration.
+
+## 3. MSG91 verification (once, in MSG91 TEST mode) — owner: hospital / product
+
+The request formats follow MSG91's documentation and have **not** been tried against a real account.
+
+- [ ] Send each template once through HMS, on WhatsApp and SMS, to a staff phone.
+- [ ] Send one patient OTP (website/app sign-in) and confirm it arrives and verifies.
+- [ ] Capture the real **delivery-report** and **WhatsApp button-reply** webhook bodies MSG91 posts back. Hand them
+      over (phone numbers removed): `services/notification_webhooks.py` (`_ID_KEYS`, `_STATUS_KEYS`, `_STATUS_MAP`)
+      and the WhatsApp request shape may need adjusting; the bodies become test fixtures.
+- [ ] Confirm notifications move `queued → sent → delivered/read` in HMS.
+
+## 4. Per-tenant setup (each hospital)
+
+**MSG91 connection** (Admin → Integrations; API `POST /api/v1/integrations/connections`, secrets via
+`POST /api/v1/integrations/connections/msg91/secret`, then `.../test` and `.../enable`):
+
+- [ ] Auth key (secret), **OTP template id** (patient sign-in), SMS flow template id.
+- [ ] `whatsapp_integrated_number` (needed for WhatsApp) and `webhook_secret`.
+- [ ] Select MSG91 for the **SMS** and **WHATSAPP** communication routes (`PUT /api/v1/integrations/communication-routes/{channel}`).
+- [ ] In the MSG91 dashboard, set the webhook URL to
+      `https://<host>/api/v1/integrations/webhooks/msg91/<integration_endpoint_id>` with header
+      `X-HMS-Webhook-Secret: <webhook_secret>`.
+
+**Message templates** (`POST /api/v1/notification-templates`, hospital admin; there is no admin screen yet —
+A-05 #15). Register each key for `whatsapp` (template name) and `sms` (flow id), variables in template order:
+
+| template_key | variables | used by |
+| --- | --- | --- |
+| `appt_confirmed` | `patient_name`, `hospital_name`, `appointment_date`, `appointment_time`, `doctor_name` | booking |
+| `appt_rescheduled` | same as `appt_confirmed` (new time) | reschedule (A-10) |
+| `appt_cancelled` | same as `appt_confirmed` (cancelled time) | cancel (A-10) |
+| `patient_welcome` | `patient_name`, `hospital_name`, `uhid` | registration |
+| `prescription_ready` | `patient_name`, `hospital_name`, `doctor_name`, `document_link` | consultation completion |
+
+- [ ] All five registered for both channels (missing ones are recorded as unsendable, not sent).
+- [ ] Reminder templates come with A-11, doctor-delayed/unavailable with A-12 — add them here then.
+
+**Public website / app access**
+
+- [ ] Tenant **slug** set (it is the `{tenant_slug}` in `/api/public/v1/{tenant_slug}/...`). It was back-filled from
+      the schema name; a tenant without a slug is not reachable publicly. There is no API/UI for it yet
+      (A-08 #2) — set it in SQL: `UPDATE public.tenants SET slug = '<slug>' WHERE schema_name = '<schema>';`
+      (2–63 characters: lowercase letters, digits and hyphens, starting with a letter or digit).
+
+## 5. Data setup (each hospital) — owner: hospital admin
+
+- [ ] Default facility exists and is correct (name, address, timezone) — Facilities admin.
+- [ ] Doctors, departments and **weekly schedule sessions** configured (Admin → Doctor Schedules).
+- [ ] **Overflow capacity per session** (Doctor Schedules → "Overflow"). Existing sessions start at **0**: once
+      a session's slots are full, every walk-in then needs a receptionist override with a reason (A-09).
+- [ ] Field-staff users (home service) created with role `field_staff`; each binds to one device at first login.
+- [ ] Consultation fees and Razorpay connection (if online payment is used).
+
+## 6. Checks after go-live (first days)
+
+- [ ] **Walk-in failures before A-09.** Since migration 0092, walk-in registration (`POST /api/v1/queue`) failed
+      on PostgreSQL (`visits.facility_id` NOT NULL) until #27. Check staging/production logs for 500s on that route
+      and re-register affected patients if needed.
+- [ ] Worker log: periodic jobs run (`routing_expiry`, `notification_fallback`, `notification_dead_events`,
+      `appointment_no_show`); no outbox events piling up as `dead`
+      (`SELECT event_type, count(*) FROM <schema>.outbox_events WHERE status = 'dead' GROUP BY 1`).
+- [ ] Notifications stuck or failed: `SELECT template_key, status, error FROM <schema>.notifications
+      WHERE status IN ('queued', 'failed') ORDER BY created_at DESC LIMIT 50` — usually a missing template or route.
+- [ ] Automatic no-shows look right the morning after the first day (only past-day appointments without a visit).
+
+## 7. Known limitations at pilot (accepted for now)
+
+- Patient prescription PDF shows the OPD snapshot only (no diagnosis, notes, lab tests, follow-up) — doctors to
+  decide (A-05 #11).
+- `notifications.variables` keeps the patient's first name and UHID — to be settled in the DPDP/retention review
+  (A-05 #6).
+- Availability uses the tenant timezone, not each facility's (matters only with facilities in other timezones).
+- A wrongly marked no-show can be undone only by a hospital admin on the same day (A-10a).
+- Lab reports are still uploaded to Cloudinary until the next lab task.
