@@ -3,7 +3,9 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Optional
 
+from app.services.appointment_holds import HOLD_EXPIRY_INTERVAL_SECONDS, HoldExpiryJob
 from app.services.appointment_lifecycle import NO_SHOW_INTERVAL_SECONDS, AppointmentNoShowJob
+from app.services.appointment_reminders import REMINDER_INTERVAL_SECONDS, AppointmentReminderJob
 from app.services.routing_expiry_worker import EXPIRY_INTERVAL_SECONDS, expire_all_tenant_routes
 from app.worker.scheduler import PeriodicJob
 
@@ -12,6 +14,7 @@ if TYPE_CHECKING:
 
 NOTIFICATION_FALLBACK_INTERVAL_SECONDS = 60
 DEAD_NOTIFICATION_INTERVAL_SECONDS = 300
+VARIABLES_RETENTION_INTERVAL_SECONDS = 3600
 
 
 def default_jobs(delivery: Optional["NotificationDelivery"] = None,
@@ -32,4 +35,11 @@ def default_jobs(delivery: Optional["NotificationDelivery"] = None,
         # A-10: past-day unattended appointments → no_show.
         PeriodicJob(name="appointment_no_show", interval_seconds=NO_SHOW_INTERVAL_SECONDS,
                     func=AppointmentNoShowJob(session_factory=session_factory).run, per_tenant=True),
+        # A-11: release expired holds, send reminders, clear old message variables (30 days).
+        PeriodicJob(name="appointment_hold_expiry", interval_seconds=HOLD_EXPIRY_INTERVAL_SECONDS,
+                    func=HoldExpiryJob(session_factory=session_factory).run, per_tenant=True),
+        PeriodicJob(name="appointment_reminders", interval_seconds=REMINDER_INTERVAL_SECONDS,
+                    func=AppointmentReminderJob(session_factory=session_factory).run, per_tenant=True),
+        PeriodicJob(name="notification_variables_retention", interval_seconds=VARIABLES_RETENTION_INTERVAL_SECONDS,
+                    func=delivery.clear_old_variables, per_tenant=True),
     ]

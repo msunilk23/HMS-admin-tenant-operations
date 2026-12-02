@@ -13,6 +13,8 @@ from typing import Any, Optional
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from sqlalchemy import and_, or_
+
 from app.models.tenant.appointment import Appointment, AppointmentStatusHistory
 
 # A new appointment starts held (A-11), scheduled (booking) or checked_in (walk-in, A-09).
@@ -29,6 +31,18 @@ ALLOWED_TRANSITIONS: dict[str, frozenset[str]] = {
 TERMINAL_STATUSES = frozenset(s for s, targets in ALLOWED_TRANSITIONS.items() if not targets)
 # Admin corrections outside the normal rules (A-10a): undo a wrong no-show.
 CORRECTIONS = frozenset({("no_show", "scheduled")})
+
+
+def occupies_capacity(now: datetime):
+    """SQL condition: the appointment uses its slot's capacity at ``now`` (A-11).
+
+    Cancelled and no-show appointments never do; a hold does only until ``hold_expires_at``, so an
+    expired hold frees its place at once, before the worker releases it.
+    """
+    return and_(
+        Appointment.status.notin_(("cancelled", "no_show")),
+        or_(Appointment.status != "held", Appointment.hold_expires_at > now),
+    )
 
 
 class AppointmentTransitionError(ValueError):

@@ -29,6 +29,8 @@ class EventType:
     APPOINTMENT_CHECKED_IN = "appointment.checked_in"
     APPOINTMENT_NO_SHOW = "appointment.no_show"          # A-10
     APPOINTMENT_COMPLETED = "appointment.completed"      # A-10
+    APPOINTMENT_HELD = "appointment.held"                # A-11
+    APPOINTMENT_HOLD_EXPIRED = "appointment.hold_expired"  # A-11
     APPOINTMENT_NO_SHOW_REVERTED = "appointment.no_show_reverted"   # A-10a: admin correction
     VISIT_CLOSED = "visit.closed"
     INVOICE_PAID = "invoice.paid"

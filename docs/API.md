@@ -169,6 +169,26 @@ appointment counts against slot capacity like a scheduled one).
 - Rescheduling queues `appt_rescheduled` and cancelling queues `appt_cancelled` (MSG91 via the outbox; sent only
   when the tenant has those templates). Walk-ins get no message.
 
+## Holds, confirmations and reminders (A-11)
+
+- `POST /api/v1/appointments/holds` — receptionist, hospital_admin; same body and checks as booking. Creates a `held`
+  appointment with `hold_expires_at` = now + `APPOINTMENT_HOLD_MINUTES` (default 5). The slot counts as taken until
+  then; 409 when full. No message is sent. Emits `appointment.held`.
+- `POST /api/v1/appointments/{id}/confirm` — a live hold becomes `scheduled` (`hold_expires_at` cleared), emits
+  `appointment.booked` and queues `appt_confirmed`. 404 unknown, 400 not a hold, 409 hold expired.
+- An expired hold stops counting against capacity immediately (availability, booking, reschedule, walk-ins); the worker
+  job `appointment_hold_expiry` (every minute) then cancels it (reason "hold expired", actor `null`,
+  `appointment.hold_expired`). Cancelling a hold sends no message; a hold cannot be rescheduled (400).
+- Reminders (worker job `appointment_reminders`, every 5 min, template `appt_reminder`, same variables as
+  `appt_confirmed`), only for `scheduled`/`confirmed` appointments, each sent once:
+  - day before: from `REMINDER_DAY_BEFORE_LOCAL_TIME` (default `18:00`, tenant-local) for tomorrow's appointments
+    booked before that time; never sent late on the day itself;
+  - `REMINDER_HOURS_BEFORE` (default 2) hours before: slots in the next 2 h that were booked before the window opened.
+  A reschedule clears both markers (`reminder_day_before_at`, `reminder_hours_before_at`).
+- Booking no longer takes an in-process lock; capacity relies on the schedule row lock only.
+- Worker job `notification_variables_retention` (hourly): `notifications.variables` emptied
+  `NOTIFICATION_VARIABLES_RETENTION_DAYS` (default 30) days after a notification was sent or failed.
+
 ## Follow-ups before A-11 (A-10a)
 
 - Login and token refresh: the token's `facility_id` is the tenant's only active pharmacy facility, else the default
@@ -234,6 +254,7 @@ Variables used by the built-in call sites (the registry entry must list the name
 | `appt_confirmed` | `patient_name`, `hospital_name`, `appointment_date`, `appointment_time`, `doctor_name` |
 | `appt_rescheduled` | same as `appt_confirmed` (the new time) |
 | `appt_cancelled` | same as `appt_confirmed` (the cancelled time; the cancel reason is never sent) |
+| `appt_reminder` | same as `appt_confirmed` (day-before and hours-before reminders, A-11) |
 | `patient_welcome` | `patient_name`, `hospital_name`, `uhid` |
 | `prescription_ready` | `patient_name`, `hospital_name`, `doctor_name`, `document_link` |
 

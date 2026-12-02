@@ -2,7 +2,7 @@ from typing import Optional
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, String, Text, func
+from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, String, Text, func, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base, TimestampMixin
@@ -41,6 +41,8 @@ class Appointment(Base, TimestampMixin):
         CheckConstraint(_in("channel", APPOINTMENT_CHANNELS), name="ck_appointments_channel"),
         CheckConstraint(_in("appt_type", APPOINTMENT_TYPES), name="ck_appointments_appt_type"),
         CheckConstraint(_in("slot_kind", SLOT_KINDS), name="ck_appointments_slot_kind"),
+        Index("ix_appointments_held_expiry", "hold_expires_at", postgresql_where=text("status = 'held'"),
+              sqlite_where=text("status = 'held'")),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
@@ -57,6 +59,8 @@ class Appointment(Base, TimestampMixin):
     slot_kind: Mapped[str] = mapped_column(String(10), nullable=False, default="slot", server_default="slot")
     hold_expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     original_slot_time: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    reminder_day_before_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))    # A-11
+    reminder_hours_before_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))  # A-11
     expected_time: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))  # NULL = on time
     disruption_id: Mapped[Optional[uuid.UUID]] = mapped_column()  # FK added with schedule_disruptions (A-12)
     cancel_reason: Mapped[Optional[str]] = mapped_column(Text)

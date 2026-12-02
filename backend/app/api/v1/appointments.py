@@ -7,7 +7,6 @@ Check-in flow:
 """
 import uuid
 import asyncio
-import threading
 from datetime import date, datetime, time, timedelta, timezone
 from typing import List, Optional
 
@@ -16,6 +15,7 @@ from sqlalchemy import and_, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import get_facility_id
+from app.core.config import settings
 from app.core.dependencies import require_role, require_feature
 from app.db.engine import get_session
 from app.models.tenant.appointment import Appointment, AppointmentStatusHistory
@@ -40,34 +40,17 @@ from app.schemas.appointment import (
 from app.core.razorpay_service import create_razorpay_order
 from app.services.token_allocation import TokenAllocationConflict, allocate_and_create_token
 from app.services.visit_workflow import VisitTransitionSource, VisitWorkflowService
-from app.services.appointment_status import actor_id, can_transition, set_status
+from app.services.appointment_notifications import notify_appointment
+from app.services.appointment_status import actor_id, can_transition, occupies_capacity, set_status
 from app.services.audit_service import record_audit
-from app.services.doctor_availability_service import available_slots, tenant_timezone, validate_slot
-from app.services.notifications import TemplateKey, hospital_context, send_notification
+from app.services.doctor_availability_service import active_schedules, available_slots, tenant_timezone, validate_slot
+from app.services.notifications import TemplateKey
 from app.services.outbox import EventType, appointment_payload, emit_event
 from app.websocket.manager import ws_manager
 
 router = APIRouter(dependencies=[Depends(require_feature("appointments"))])
 
 _VALID_CHECK_IN_STATUSES = {"scheduled", "confirmed"}
-_BOOKING_SLOT_LOCKS: dict[str, asyncio.Lock] = {}
-_BOOKING_SLOT_LOCKS_GUARD = threading.Lock()
-
-
-def _booking_slot_lock_key(doctor_id: uuid.UUID, slot_time: datetime) -> str:
-    return f"{doctor_id}:{_normalize_utc(slot_time).isoformat()}"
-
-
-async def _booking_slot_lock(doctor_id: uuid.UUID, slot_time: datetime) -> asyncio.Lock:
-    key = _booking_slot_lock_key(doctor_id, slot_time)
-    with _BOOKING_SLOT_LOCKS_GUARD:
-        lock = _BOOKING_SLOT_LOCKS.get(key)
-        if lock is None:
-            lock = asyncio.Lock()
-            _BOOKING_SLOT_LOCKS[key] = lock
-    return lock
-
-
 def _normalize_utc(dt: datetime) -> datetime:
     if dt.tzinfo is None:
         return dt.replace(tzinfo=timezone.utc)
@@ -82,21 +65,17 @@ def _refuse_transition(appt: Appointment, to_status: str, action: str) -> None:
 
 async def _notify_patient(session: AsyncSession, appt: Appointment, template_key: str, current_user: dict) -> None:
     """Queue ``template_key`` with the appointment's details. Walk-ins are at the desk: no message."""
-    if appt.appt_type == "walkin":
-        return
-    patient = await session.get(Patient, appt.patient_id)
-    doctor = await session.get(Doctor, appt.doctor_id)
-    if patient is None:
-        return
-    hospital_name, tenant_tz = await hospital_context(session, current_user.get("tenant_schema"))
-    slot_local = _normalize_utc(appt.slot_time).astimezone(tenant_tz)
-    send_notification(session, patient, template_key, {
-        "patient_name": patient.first_name,
-        "hospital_name": hospital_name,
-        "appointment_date": slot_local.strftime("%d %b %Y"),
-        "appointment_time": slot_local.strftime("%I:%M %p"),
-        "doctor_name": doctor.full_name if doctor else "",
-    }, appointment_id=appt.id)
+    await notify_appointment(session, appt, template_key, current_user.get("tenant_schema"))
+
+
+async def _lock_session_schedule(session: AsyncSession, appt: Appointment, tenant_schema: Optional[str]) -> None:
+    """Row-lock the schedule session the appointment's slot belongs to (same lock as booking)."""
+    _, local_tz = await tenant_timezone(session, tenant_schema)
+    local = _normalize_utc(appt.slot_time).astimezone(local_tz)
+    schedules = await active_schedules(session, appt.doctor_id, local.date())
+    schedule = next((item for item in schedules if item.start_time <= local.time() < item.end_time), None)
+    if schedule is not None and session.bind is not None and session.bind.dialect.name != "sqlite":
+        await session.execute(select(DoctorSchedule.id).where(DoctorSchedule.id == schedule.id).with_for_update())
 
 
 async def _enrich_many(appts: List[Appointment], session: AsyncSession) -> List[AppointmentRead]:
@@ -183,7 +162,24 @@ async def book_appointment(
         "receptionist", "hospital_admin",
     )),
 ):
-    # Verify patient and doctor exist
+    return await _create_appointment(payload, session, current_user, hold=False)
+
+
+@router.post("/holds", response_model=AppointmentRead, status_code=status.HTTP_201_CREATED)
+async def hold_appointment(
+    payload: AppointmentCreate,
+    session: AsyncSession = Depends(get_session),
+    current_user: dict = Depends(require_role(
+        "receptionist", "hospital_admin",
+    )),
+):
+    """A-11: reserve a slot for ``APPOINTMENT_HOLD_MINUTES`` (status ``held``); confirm it with
+    ``POST /appointments/{id}/confirm``. No message is sent until it is confirmed."""
+    return await _create_appointment(payload, session, current_user, hold=True)
+
+
+async def _create_appointment(payload: AppointmentCreate, session: AsyncSession, current_user: dict, *,
+                              hold: bool) -> AppointmentRead:
     patient = await session.get(Patient, payload.patient_id)
     if not patient:
         raise HTTPException(status_code=404, detail="Patient not found")
@@ -192,75 +188,116 @@ async def book_appointment(
         raise HTTPException(status_code=404, detail="Doctor not found")
 
     normalized_slot_time = _normalize_utc(payload.slot_time)
-    hospital_name, tenant_tz = await hospital_context(session, current_user.get("tenant_schema"))
-
-    slot_lock = await _booking_slot_lock(payload.doctor_id, payload.slot_time)
-    async with slot_lock:
-        try:
-            matching_slot, matching_schedule = await validate_slot(
-                session, payload.doctor_id, payload.slot_time,
-                tenant_schema=current_user.get("tenant_schema"),
-            )
-        except ValueError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
-        # Hold the schedule row in the same transaction as the capacity read and insert.
-        # This prevents competing calls from both seeing the final seat as available.
-        backend_name = session.bind.url.get_backend_name() if session.bind is not None else ""
-        if backend_name == "sqlite" and not session.in_transaction():
-            await session.execute(text("BEGIN IMMEDIATE"))
-        elif backend_name != "sqlite":
-            await session.execute(
-                select(DoctorSchedule).where(DoctorSchedule.id == matching_schedule.id).with_for_update()
-            )
-
-        booked_count = (await session.execute(
-            select(func.count(Appointment.id)).where(
-                and_(
-                    Appointment.doctor_id == payload.doctor_id,
-                    Appointment.slot_time == normalized_slot_time,
-                    Appointment.status.notin_(["cancelled", "no_show"]),
-                    Appointment.slot_kind == "slot",   # A-09: overflow walk-ins never use a slot
-                )
-            )
-        )).scalar() or 0
-        if booked_count >= matching_slot.capacity:
-            raise HTTPException(status_code=409, detail="Slot capacity reached for this doctor")
-
-        booked_by_user_id = actor_id(current_user)
-        legacy_type, channel, appt_type = payload.resolved_types()
-
-        appt = Appointment(
-            id=uuid.uuid4(),
-            patient_id=payload.patient_id,
-            uhid=patient.uhid,
-            doctor_id=payload.doctor_id,
-            department_id=doctor.department_id if doctor else None,
-            slot_time=payload.slot_time,
-            original_slot_time=normalized_slot_time,
-            type=legacy_type,
-            channel=channel,
-            appt_type=appt_type,
-            slot_kind="slot",
-            notes=payload.notes,
-            booked_by_user_id=booked_by_user_id,
-            facility_id=matching_schedule.facility_id,   # A-06: the facility of the booked session
+    try:
+        matching_slot, matching_schedule = await validate_slot(
+            session, payload.doctor_id, payload.slot_time,
+            tenant_schema=current_user.get("tenant_schema"),
         )
-        session.add(appt)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    # Hold the schedule row in the same transaction as the capacity read and insert.
+    # This prevents competing calls from both seeing the final seat as available.
+    backend_name = session.bind.url.get_backend_name() if session.bind is not None else ""
+    if backend_name == "sqlite" and not session.in_transaction():
+        await session.execute(text("BEGIN IMMEDIATE"))
+    elif backend_name != "sqlite":
+        await session.execute(
+            select(DoctorSchedule).where(DoctorSchedule.id == matching_schedule.id).with_for_update()
+        )
+
+    now = datetime.now(timezone.utc)
+    booked_count = (await session.execute(
+        select(func.count(Appointment.id)).where(
+            and_(
+                Appointment.doctor_id == payload.doctor_id,
+                Appointment.slot_time == normalized_slot_time,
+                occupies_capacity(now),            # A-11: expired holds free their place
+                Appointment.slot_kind == "slot",   # A-09: overflow walk-ins never use a slot
+            )
+        )
+    )).scalar() or 0
+    if booked_count >= matching_slot.capacity:
+        raise HTTPException(status_code=409, detail="Slot capacity reached for this doctor")
+
+    booked_by_user_id = actor_id(current_user)
+    legacy_type, channel, appt_type = payload.resolved_types()
+
+    appt = Appointment(
+        id=uuid.uuid4(),
+        patient_id=payload.patient_id,
+        uhid=patient.uhid,
+        doctor_id=payload.doctor_id,
+        department_id=doctor.department_id if doctor else None,
+        slot_time=payload.slot_time,
+        original_slot_time=normalized_slot_time,
+        type=legacy_type,
+        channel=channel,
+        appt_type=appt_type,
+        slot_kind="slot",
+        notes=payload.notes,
+        booked_by_user_id=booked_by_user_id,
+        facility_id=matching_schedule.facility_id,   # A-06: the facility of the booked session
+        hold_expires_at=now + timedelta(minutes=settings.APPOINTMENT_HOLD_MINUTES) if hold else None,
+    )
+    session.add(appt)
+    if hold:
+        set_status(session, appt, "held", booked_by_user_id, initial=True)
+        emit_event(session, EventType.APPOINTMENT_HELD, ("appointment", appt.id), {
+            **appointment_payload(appt),
+            "hold_expires_at": appt.hold_expires_at,
+            "booked_by_user_id": booked_by_user_id,
+        })
+    else:
         set_status(session, appt, "scheduled", booked_by_user_id, initial=True)
         emit_event(session, EventType.APPOINTMENT_BOOKED, ("appointment", appt.id), {
             **appointment_payload(appt),
             "booked_by_user_id": booked_by_user_id,
         })
-        slot_local = normalized_slot_time.astimezone(tenant_tz)
-        send_notification(session, patient, TemplateKey.APPT_CONFIRMED, {
-            "patient_name": patient.first_name,
-            "hospital_name": hospital_name,
-            "appointment_date": slot_local.strftime("%d %b %Y"),
-            "appointment_time": slot_local.strftime("%I:%M %p"),
-            "doctor_name": doctor.full_name,
-        }, appointment_id=appt.id)
-        await session.commit()
-        await session.refresh(appt)
+        await _notify_patient(session, appt, TemplateKey.APPT_CONFIRMED, current_user)
+    await session.commit()
+    await session.refresh(appt)
+
+    tenant = current_user.get("tenant_schema", "public")
+    await ws_manager.broadcast(tenant, "appointment:update", {
+        "event": "appointment_held" if hold else "appointment_booked",
+        "appointment_id": str(appt.id),
+        "slot_time": appt.slot_time.isoformat(),
+    })
+
+    return await _enrich(appt, session)
+
+
+@router.post("/{appt_id}/confirm", response_model=AppointmentRead)
+async def confirm_hold(
+    appt_id: uuid.UUID,
+    session: AsyncSession = Depends(get_session),
+    current_user: dict = Depends(require_role(
+        "receptionist", "hospital_admin",
+    )),
+):
+    """A-11: turn a live hold into a booking (``scheduled``) and send the confirmation."""
+    appt = (await session.execute(
+        select(Appointment).where(Appointment.id == appt_id).with_for_update()
+    )).scalar_one_or_none()
+    if not appt:
+        raise HTTPException(status_code=404, detail="Appointment not found")
+    if appt.status != "held":
+        raise HTTPException(status_code=400, detail=f"Appointment status '{appt.status}' is not a hold")
+    # Same lock as booking, so a booking that already counted this hold as expired cannot race the confirm.
+    await _lock_session_schedule(session, appt, current_user.get("tenant_schema"))
+    if appt.hold_expires_at is None or _normalize_utc(appt.hold_expires_at) <= datetime.now(timezone.utc):
+        raise HTTPException(status_code=409, detail="The hold has expired; book the slot again")
+    actor = actor_id(current_user)
+    appt.hold_expires_at = None
+    set_status(session, appt, "scheduled", actor, "hold confirmed")
+    emit_event(session, EventType.APPOINTMENT_BOOKED, ("appointment", appt.id), {
+        **appointment_payload(appt),
+        "booked_by_user_id": actor,
+        "confirmed_hold": True,
+    })
+    await _notify_patient(session, appt, TemplateKey.APPT_CONFIRMED, current_user)
+    await session.commit()
+    await session.refresh(appt)
 
     tenant = current_user.get("tenant_schema", "public")
     await ws_manager.broadcast(tenant, "appointment:update", {
@@ -268,7 +305,6 @@ async def book_appointment(
         "appointment_id": str(appt.id),
         "slot_time": appt.slot_time.isoformat(),
     })
-
     return await _enrich(appt, session)
 
 
@@ -321,6 +357,8 @@ async def reschedule_appointment(
     appt = await session.get(Appointment, appt_id)
     if not appt:
         raise HTTPException(status_code=404, detail="Appointment not found")
+    if appt.status == "held":
+        raise HTTPException(status_code=400, detail="Confirm or cancel the hold instead of rescheduling it")
     _refuse_transition(appt, "scheduled", "reschedule")
 
     try:
@@ -336,7 +374,7 @@ async def reschedule_appointment(
         Appointment.doctor_id == appt.doctor_id,
         Appointment.slot_time == _normalize_utc(payload.slot_time),
         Appointment.id != appt.id,
-        Appointment.status.notin_(["cancelled", "no_show"]),
+        occupies_capacity(datetime.now(timezone.utc)),
         Appointment.slot_kind == "slot",
     ))).scalar() or 0
     if booked_count >= matching_slot.capacity:
@@ -347,6 +385,8 @@ async def reschedule_appointment(
     if appt.original_slot_time is None:
         appt.original_slot_time = previous_slot_time
     appt.slot_time = _normalize_utc(payload.slot_time)
+    appt.reminder_day_before_at = None      # A-11: reminders follow the new time
+    appt.reminder_hours_before_at = None
     if payload.notes is not None:
         appt.notes = payload.notes
     set_status(session, appt, "scheduled", actor_id(current_user), "rescheduled")
@@ -393,7 +433,8 @@ async def cancel_appointment(
         **appointment_payload(appt),
         "previous_status": previous_status,
     })
-    await _notify_patient(session, appt, TemplateKey.APPT_CANCELLED, current_user)
+    if previous_status != "held":           # A-11: a hold was never confirmed to the patient
+        await _notify_patient(session, appt, TemplateKey.APPT_CANCELLED, current_user)
     await session.commit()
     await session.refresh(appt)
 

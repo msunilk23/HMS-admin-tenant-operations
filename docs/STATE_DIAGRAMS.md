@@ -22,16 +22,17 @@ stateDiagram-v2
 Every change is recorded in `appointment_status_history` (from, to, actor, reason, at) and writes an outbox
 event. `set_status()` refuses any transition not shown here (API: 400). `completed`, `cancelled` and `no_show`
 are terminal; the only exception is an admin correction of a wrong no-show (`revert-no-show`, hospital admin, same
-day, reason required, audited). `held` is reserved for the hold → confirm flow (A-11); nothing creates it yet.
+day, reason required, audited). `held` (A-11) reserves a slot until `hold_expires_at`; it is confirmed (`scheduled`), cancelled, or released by the
+worker when it expires — an expired hold stops counting against capacity at once.
 
 ```mermaid
 stateDiagram-v2
-    [*] --> held: hold (A-11)
+    [*] --> held: POST /appointments/holds (A-11)
     [*] --> scheduled: book
     [*] --> checked_in: walk-in (A-09)
-    held --> scheduled: confirm (A-11)
-    held --> confirmed: confirm (A-11)
-    held --> cancelled: hold expired / released (A-11)
+    held --> scheduled: POST /appointments/{id}/confirm (A-11)
+    held --> confirmed: allowed by the rules, not used yet
+    held --> cancelled: cancel / hold expired (worker, A-11)
     scheduled --> confirmed
     confirmed --> scheduled: reschedule
     scheduled --> checked_in: check-in
@@ -115,12 +116,14 @@ Aadhaar and UHID are rejected by `emit_event()`):
 
 | Event type | Aggregate | Emitted when |
 | --- | --- | --- |
-| `appointment.booked` | appointment | `POST /api/v1/appointments`; walk-in registration (A-09) |
+| `appointment.booked` | appointment | `POST /api/v1/appointments`; walk-in registration (A-09); hold confirmed (A-11) |
 | `appointment.rescheduled` | appointment | `PATCH /api/v1/appointments/{id}/reschedule` |
 | `appointment.cancelled` | appointment | `PATCH /api/v1/appointments/{id}/cancel` |
 | `appointment.checked_in` | appointment | `POST /api/v1/appointments/{id}/checkin`; `POST /api/v1/queue` with an `appointment_id` (A-10a); walk-in registration (A-09); consultation completion of a visit opened without check-in |
 | `appointment.no_show` | appointment | `POST /api/v1/appointments/{id}/no-show` (`automatic=false`); worker job `appointment_no_show` (`automatic=true`) |
 | `appointment.completed` | appointment | consultation completion (`complete_consultation`) |
+| `appointment.held` | appointment | `POST /api/v1/appointments/holds` (A-11) |
+| `appointment.hold_expired` | appointment | worker job `appointment_hold_expiry` (A-11) |
 | `appointment.no_show_reverted` | appointment | `POST /api/v1/appointments/{id}/revert-no-show` (A-10a) |
 | `visit.closed` | visit | `VisitWorkflowService.transition(..., CLOSED)` |
 | `invoice.paid` | invoice | an invoice becomes fully `paid` by a payment (desk payment, Razorpay webhook or sync, pharmacy cash or Razorpay verify). Not emitted for ₹0 fee-waived invoices created already `paid`. |
