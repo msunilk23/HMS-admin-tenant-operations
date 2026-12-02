@@ -73,4 +73,32 @@ describe('IntegrationsAdminPage', () => {
     const whatsappOptions = screen.getByRole('combobox', { name: 'WhatsApp provider' }).querySelectorAll('option')
     expect(Array.from(whatsappOptions).map(option => option.textContent)).not.toContain('MSG91 SMS · TEST')
   })
+
+  it('lists every supported provider in routing even before any is set up, but only lets enabled ones be chosen', async () => {
+    vi.mocked(integrationService.providers).mockResolvedValue(providers as never)
+    vi.mocked(integrationService.connections).mockResolvedValue([])
+    vi.mocked(integrationService.communicationRoutes).mockResolvedValue({ SMS: null, WHATSAPP: null })
+
+    render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><IntegrationsAdminPage /></QueryClientProvider>)
+    await waitFor(() => expect(screen.getByRole('combobox', { name: 'SMS provider' }).querySelectorAll('option').length).toBe(3))
+    const sms = Array.from(screen.getByRole('combobox', { name: 'SMS provider' }).querySelectorAll('option'))
+    expect(sms.map(o => o.textContent)).toEqual(['Not selected', 'Twilio (not set up, add it below)', 'MSG91 (not set up, add it below)'])
+    expect(sms.slice(1).every(o => o.disabled)).toBe(true)
+    // MSG91 in this catalogue is SMS-only, so WhatsApp lists Twilio alone; payment providers never appear.
+    const whatsapp = Array.from(screen.getByRole('combobox', { name: 'WhatsApp provider' }).querySelectorAll('option')).map(o => o.textContent)
+    expect(whatsapp).toEqual(['Not selected', 'Twilio (not set up, add it below)'])
+    expect(screen.getByText(/Supported providers: Twilio \(SMS, WhatsApp\) · MSG91 \(SMS\)/)).toBeInTheDocument()
+  })
+
+  it('shows a disabled connection in routing but does not let it be chosen', async () => {
+    vi.mocked(integrationService.providers).mockResolvedValue(providers as never)
+    vi.mocked(integrationService.connections).mockResolvedValue([
+      { id: 'msg91-test', provider: 'msg91', capability: 'communication', environment: 'TEST', status: 'DISABLED', connection_name: 'MSG91 SMS', public_configuration: {}, credential_version: 1 },
+    ])
+    vi.mocked(integrationService.communicationRoutes).mockResolvedValue({ SMS: null, WHATSAPP: null })
+
+    render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><IntegrationsAdminPage /></QueryClientProvider>)
+    const option = await screen.findByRole('option', { name: 'MSG91 SMS · TEST (disabled, enable it below)' })
+    expect((option as HTMLOptionElement).disabled).toBe(true)
+  })
 })
