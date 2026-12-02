@@ -287,11 +287,22 @@ failed issue shows nothing). (2) Existing sessions have `overflow_capacity = 0` 
 (3) Walk-in session is not matched to the receptionist's facility (login token facility unreliable, A-06 follow-up 1).
 (4) Check production/staging logs for failed walk-in registrations since 0092.
 
-### [ ] A-10 Appointment lifecycle completion — week 3 — depends A-05, A-07
+### [x] A-10 Appointment lifecycle completion — week 3 — depends A-05, A-07
 **Scope:** no-show endpoint; worker job marks past-day unattended appointments `no_show`;
 `ConsultationCompletionService` marks the linked appointment `completed`; reschedule and cancel send
 templates; every transition writes status history and an outbox event.
 **Acceptance criteria:** each terminal state reachable and tested; illegal transitions refused.
+**Done (#28):** no migration. Transition rules enforced in `set_status()` (completed, cancelled, no_show terminal;
+illegal reschedule/cancel/no-show → 400). `POST /appointments/{id}/no-show` only after the slot time; worker job
+`appointment_no_show` (15 min, per tenant) marks earlier-local-day scheduled/confirmed appointments without a visit.
+"ConsultationCompletionService" is `complete_consultation()`: it marks the appointment completed (records checked_in
+first if the visit was opened without check-in; leaves cancelled/no_show alone). Reschedule/cancel queue
+`appt_rescheduled`/`appt_cancelled` (not for walk-ins; cancel reason never sent). Behaviour change: a no_show
+appointment can no longer be rescheduled or cancelled.
+**Follow-ups:** (1) Register `appt_rescheduled` and `appt_cancelled` templates per tenant (go-live runbook).
+(2) `POST /api/v1/queue` with an `appointment_id` doesn't mark the appointment checked_in (completion now covers it).
+(3) Frontend no-show button. (4) A wrongly marked no-show can't be undone (terminal) → decide if an admin correction is
+needed.
 
 ### [ ] A-11 Holds, confirmations and reminders — week 3 — depends A-05, A-07
 **Scope:** `hold` → `confirm` flow with `hold_expires_at` (default 5 min); worker releases expired holds;
