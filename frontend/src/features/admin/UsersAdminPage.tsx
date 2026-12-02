@@ -35,12 +35,12 @@ const ROLE_LABELS: Record<string, string> = {
 
 const createSchema = z.object({
   full_name: z.string().min(1, 'Name required'),
-  role: z.enum(MANAGEABLE_ROLES, { required_error: 'Role required' }),
+  role: z.enum(MANAGEABLE_ROLES, { error: 'Role required' }),
   phone: z
     .string()
     .length(10, 'Enter exactly 10 digits')
     .regex(/^[6-9]\d{9}$/, 'Enter a valid 10-digit Indian mobile number'),
-  gender: z.enum(['male', 'female'], { required_error: 'Gender required' }),
+  gender: z.enum(['male', 'female'], { error: 'Gender required' }),
   email: z.string().email('Valid email required').optional().or(z.literal('')),
   username: z
     .string()

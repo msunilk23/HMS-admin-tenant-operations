@@ -2,7 +2,9 @@ import { describe, expect, it, beforeEach } from 'vitest'
 import { useAuthStore } from './authStore'
 
 function token(payload: Record<string, unknown>): string {
-  const encode = (value: Record<string, unknown>) => Buffer.from(JSON.stringify(value)).toString('base64url')
+  // base64url without Node's Buffer (the app's TypeScript config has no Node types)
+  const encode = (value: Record<string, unknown>) =>
+    btoa(JSON.stringify(value)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
   return `${encode({ alg: 'none', typ: 'JWT' })}.${encode(payload)}.signature`
 }
 

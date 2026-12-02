@@ -331,6 +331,17 @@ otherwise); MSG91 webhook limit 600/min per IP, fails open.
 `authStore.test.ts`), so `npm run build` likely fails → small fix. (2) Reception issue dialog has no page test (helper
 tested only). (3) "Undo no-show" uses `window.prompt` for the reason → proper dialog when the page is next touched.
 
+### [ ] A-10b Frontend build fix and go-live runbook — week 3 — follow-up to A-10a
+**Goal:** `npm run build` works again on main; all go-live setup steps collected in one document (agreed 2 Dec).
+**Scope:**
+- Fix the TypeScript errors that stop `npm run build` (`tsc -b`): zod 4 removed `required_error`
+  (`UsersAdminPage.tsx`); `authStore.test.ts` used Node's `Buffer`, which the app's TS config does not include.
+  No behaviour change.
+- `docs/GO_LIVE_RUNBOOK.md`: servers and processes, migrations, MSG91 verification, per-tenant setup (connection,
+  routes, webhook, templates, slug), data setup (schedules, overflow), checks after go-live, known limitations.
+**Acceptance criteria:** `npm run build`, `type-check`, lint and unit tests green; runbook covers every open
+ops/setup follow-up in this backlog.
+
 ### [ ] A-11 Holds, confirmations and reminders — week 3 — depends A-05, A-07
 **Scope:** `hold` → `confirm` flow with `hold_expires_at` (default 5 min); worker releases expired holds;
 reminders day before (configurable time) and 2 h before; no reminder for cancelled/checked-in.
