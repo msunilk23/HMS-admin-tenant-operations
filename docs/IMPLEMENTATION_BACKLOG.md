@@ -395,7 +395,7 @@ replies on the replied-to message id. (2) `dlt_template_id` stored for reference
 uses the synchronous Twilio client (`core/sms.py`). (4) Verify the Twilio request format against a real test account
 (runbook, next to the MSG91 check). (5) Rehearse 0105 on staging data (moves template ids).
 
-### [ ] A-12 Doctor disruption handling — week 4 — depends A-10
+### [x] A-12 Doctor disruption handling — week 4 — depends A-10
 **Scope:**
 - `schedule_disruptions` (doctor, facility, type delay|block|leave, start/end, delay_minutes, reason_internal,
   created_by, cancelled_at). Block/leave also create schedule exceptions.
@@ -407,6 +407,20 @@ uses the synchronous Twilio client (`core/sms.py`). (4) Verify the Twilio reques
 - Undo disruption → "doctor available" message.
 - Front desk screen in React.
 **Acceptance criteria:** tests for each type, throttle, reply handling, undo; checked-in patients not messaged.
+**Done (#33):** migration 0106 (`schedule_disruptions`; appointments get `disruption_reply`,
+`disruption_notified_at`, `delay_notified_at`, `delay_notified_expected_time`; `disruption_id` becomes an FK, ON DELETE
+SET NULL). `/api/v1/schedule-disruptions` (preview, create, list, affected appointments, undo, bulk
+reschedule/cancel, alternatives, move); receptionist and hospital admin manage, a doctor sees their own. Delay sets
+`expected_time` and sends `doctor_delayed`; block/leave add a schedule exception and send `doctor_unavailable`; undo
+sends `doctor_available` to patients still waiting. Replies: `reschedule` → next free slot within 7 days, else flagged;
+`other_doctor` → flagged with alternatives for staff; `cancel` → cancelled. Twilio replies matched on the replied-to
+message id (button ids `reschedule`, `other_doctor`, `cancel`). No reply → stays scheduled and flagged, no reminders,
+no automatic no-show. Checked-in patients never messaged. Front desk → Doctor Disruptions screen.
+**Follow-ups:** (1) The 30-minute delay throttle is per appointment, not per patient (a patient with two appointments
+in the window can get two messages). (2) Times on the screen use the browser's timezone, not `tenant_timezone()`.
+(3) Checked-in patients are only listed as "tell at the desk"; no in-app prompt. (4) Verify the `doctor_*` templates
+and reply webhooks against real MSG91 and Twilio accounts (runbook). (5) 0106 adds an FK on `appointments`; rehearse on
+staging data.
 
 ## Track A — Billing (weeks 3–6)
 
