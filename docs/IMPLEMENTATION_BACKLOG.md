@@ -268,7 +268,7 @@ go-live runbook. (5) `test_pf1_migration_contract` leaves the public schema at 0
 
 ## Track A — Appointments (weeks 3–4)
 
-### [ ] A-09 Walk-ins through appointments with overflow — week 3 — depends A-07
+### [x] A-09 Walk-ins through appointments with overflow — week 3 — depends A-07
 **Scope:**
 - `overflow_capacity` per schedule session.
 - Walk-in registration (reception visit/queue flow) creates an appointment `appt_type=walkin`: takes the
@@ -277,6 +277,15 @@ go-live runbook. (5) `test_pf1_migration_contract` leaves the public schema at 0
 - Online availability excludes slots consumed by walk-ins.
 **Acceptance criteria:** walk-in consumes a free slot; with none left it uses overflow; overflow full →
 refused; override recorded; concurrent walk-ins never exceed slot + overflow capacity.
+**Done (#27):** migration 0103 (`overflow_capacity`, default 0). Decisions (2 Dec): the walk-in uses the session in
+progress, else the next one today, and the slot in progress counts as free; the override is open to receptionists (and
+hospital admins) with a mandatory reason, recorded in status history + audit `WALKIN_OVERRIDE`; with no session left
+today the walk-in is registered as overflow without a capacity check (receptionist/doctor discretion). Fixed on the way:
+`POST /api/v1/queue` never set `visits.facility_id` (NOT NULL since 0092), so walk-in registration failed on PostgreSQL.
+**Follow-ups:** (1) Reception UI: show the 409 `walkin_session_full` message and offer the override reason (today a
+failed issue shows nothing). (2) Existing sessions have `overflow_capacity = 0` → admins set values before pilot.
+(3) Walk-in session is not matched to the receptionist's facility (login token facility unreliable, A-06 follow-up 1).
+(4) Check production/staging logs for failed walk-in registrations since 0092.
 
 ### [ ] A-10 Appointment lifecycle completion — week 3 — depends A-05, A-07
 **Scope:** no-show endpoint; worker job marks past-day unattended appointments `no_show`;
