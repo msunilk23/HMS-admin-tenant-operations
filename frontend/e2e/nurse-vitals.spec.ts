@@ -44,7 +44,7 @@ function runFixture(command: 'seed' | 'cleanup', input?: string): string {
 
 async function login(page: Page, username: string, password: string, expectedPath: RegExp) {
   await page.goto('/login')
-  await page.getByPlaceholder(/you@hospital\.in or mkrish66/i).fill(username)
+  await page.getByPlaceholder(/you@hospital\.in or your username/i).fill(username)
   await page.locator('input[type="password"]').fill(password)
   await page.getByRole('button', { name: /sign in/i }).click()
   await expect(page).toHaveURL(expectedPath)

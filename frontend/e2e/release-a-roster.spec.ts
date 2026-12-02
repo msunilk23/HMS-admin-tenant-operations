@@ -26,7 +26,7 @@ function seedRosterContext() {
 
 async function login(page: Page, user: typeof admin) {
   await page.goto('/login')
-  await page.getByPlaceholder(/you@hospital\.in or mkrish66/i).fill(user.username)
+  await page.getByPlaceholder(/you@hospital\.in or your username/i).fill(user.username)
   await page.locator('input[type="password"]').fill(user.password)
   await page.getByRole('button', { name: /sign in/i }).click()
   await expect(page).not.toHaveURL(/login/)

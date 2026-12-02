@@ -27,7 +27,7 @@ function backendCommand(command: string, encoding?: BufferEncoding): string {
 
 async function login(page: Page, credentials = pharmacist) {
   await page.goto('/login')
-  await page.getByPlaceholder(/you@hospital\.in or mkrish66/i).fill(credentials.username)
+  await page.getByPlaceholder(/you@hospital\.in or your username/i).fill(credentials.username)
   await page.locator('input[type="password"]').fill(credentials.password)
   await page.getByRole('button', { name: /sign in/i }).click()
   await expect(page).toHaveURL(/pharmacy/)
