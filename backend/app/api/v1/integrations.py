@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hmac
 import json
+from urllib.parse import parse_qsl
 import logging
 import uuid
 from dataclasses import dataclass
@@ -23,11 +24,13 @@ from app.integrations.providers import public_provider_catalogue
 from app.models.public.tenant_integration import TenantProviderAuditEvent, TenantProviderConnection, TenantProviderCredentialVersion, TenantProviderWebhookRoute
 from app.models.public.user import Tenant
 from app.models.tenant.invoice import Invoice, Payment, invoice_status_for_payment
-from app.services.notification_webhooks import apply_msg91_reports
+from app.integrations.twilio import twilio_signature
+from app.services.notification_webhooks import apply_msg91_reports, apply_status_report
 from app.services.outbox import emit_invoice_paid
 from app.worker.outbox_consumer import quoted_schema
 from app.services.tenant_integration_service import (
     get_msg91_webhook_secret,
+    get_twilio_auth_token,
     create_connection,
     clear_communication_route,
     disable_connection,
@@ -399,6 +402,78 @@ async def msg91_webhook(integration_endpoint_id: str, request: Request):
     return {"status": "ok", "processed": processed}
 
 
-@router.get("/webhooks/twilio/{integration_endpoint_id}")
-async def twilio_webhook_placeholder(integration_endpoint_id: str):
-    raise HTTPException(status_code=404, detail="Twilio webhook integration not implemented in this scaffold")
+@dataclass(frozen=True)
+class TwilioWebhookTarget:
+    tenant_schema: str
+    auth_token: str | None
+
+
+async def _resolve_twilio_webhook(integration_endpoint_id: str) -> TwilioWebhookTarget | None:
+    """Tenant and auth token for a Twilio status-callback endpoint, from the route only (A-05b)."""
+    async with AsyncSessionLocal() as public_session:
+        await public_session.execute(text("SET search_path TO public"))
+        route = await public_session.scalar(
+            select(TenantProviderWebhookRoute).join(
+                TenantProviderConnection, TenantProviderWebhookRoute.connection_id == TenantProviderConnection.id
+            ).where(
+                TenantProviderConnection.endpoint_id == integration_endpoint_id,
+                TenantProviderWebhookRoute.provider == "twilio",
+                TenantProviderWebhookRoute.is_active.is_(True),
+                TenantProviderConnection.status.in_(("TEST", "LIVE")),
+            )
+        )
+        if route is None:
+            return None
+        tenant = await public_session.get(Tenant, route.tenant_id)
+        if tenant is None or not tenant.is_active:
+            return None
+        connection = await public_session.get(TenantProviderConnection, route.connection_id)
+        token = await get_twilio_auth_token(session=public_session, connection=connection)
+        return TwilioWebhookTarget(tenant_schema=tenant.schema_name, auth_token=token)
+
+
+async def _apply_status_report(tenant_schema: str, message_id: str, status_value: str) -> bool:
+    token = tenant_schema_var.set(tenant_schema)
+    try:
+        async with AsyncSessionLocal() as tenant_session:
+            await tenant_session.execute(text(f"SET search_path TO {quoted_schema(tenant_schema)}, public"))
+            changed = await apply_status_report(tenant_session, message_id, status_value)
+            await tenant_session.commit()
+            return changed
+    finally:
+        tenant_schema_var.reset(token)
+
+
+@webhook_router.post("/webhooks/twilio/{integration_endpoint_id}")
+async def twilio_webhook(integration_endpoint_id: str, request: Request):
+    """Twilio message status callbacks (A-05b).
+
+    The tenant comes from the endpoint ID in the URL; ``X-Twilio-Signature`` must match the connection's auth
+    token over the public URL (``PUBLIC_BASE_URL`` + path) and the form fields. Bodies contain phone numbers and
+    are never logged.
+    """
+    if not await hit_rate_limit("twilio_webhook", client_ip(request),
+                                limit=settings.MSG91_WEBHOOK_RATE_LIMIT_PER_MINUTE, window_seconds=60,
+                                fail_open=True):
+        raise HTTPException(status_code=429, detail="Too many requests")
+    target = await _resolve_twilio_webhook(integration_endpoint_id)
+    if target is None:
+        raise HTTPException(status_code=404, detail="Integration endpoint not found")
+    body = (await request.body()).decode("utf-8", errors="replace")
+    params = dict(parse_qsl(body, keep_blank_values=True))
+    if settings.PUBLIC_BASE_URL:
+        url = settings.PUBLIC_BASE_URL.rstrip("/") + request.url.path
+        if request.url.query:
+            url += "?" + request.url.query
+    else:
+        url = str(request.url)
+    provided = request.headers.get("X-Twilio-Signature", "")
+    if not target.auth_token or not provided or not hmac.compare_digest(
+        provided.encode(), twilio_signature(target.auth_token, url, params).encode()
+    ):
+        raise HTTPException(status_code=403, detail="Invalid signature")
+    message_id, status_value = params.get("MessageSid", ""), params.get("MessageStatus", "")
+    changed = False
+    if message_id and status_value:
+        changed = await _apply_status_report(target.tenant_schema, message_id, status_value)
+    return {"status": "ok", "processed": int(bool(changed))}

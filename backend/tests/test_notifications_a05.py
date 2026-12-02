@@ -22,7 +22,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.core.config import settings
-from app.integrations.msg91 import MSG91ProviderError, MSG91TimeoutError
+from app.integrations.msg91 import MSG91ProviderError, MSG91TimeoutError, Msg91TemplateSending
 from app.services.tenant_provisioning import run_tenant_migrations_sync
 from app.worker.outbox_consumer import HandlerRegistry, OutboxConsumer
 
@@ -149,8 +149,8 @@ def _patient(phone=PHONE):
                    gender="female", phone=phone)
 
 
-class FakeMSG91:
-    """Stands in for MSG91Provider; records every send."""
+class FakeMSG91(Msg91TemplateSending):
+    """Stands in for MSG91Provider; records every send. ``send_template`` (A-05b) is the real MSG91 mapping."""
 
     def __init__(self, whatsapp=None, sms=None):
         self.whatsapp_effects = list(whatsapp or [])

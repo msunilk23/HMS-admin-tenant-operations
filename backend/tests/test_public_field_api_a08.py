@@ -298,7 +298,7 @@ def test_unconfigured_msg91_records_the_failure_without_the_code(tenants):
         await PatientOtpDelivery(resolve_client=no_client).handle(OutboxMessage(tenant_schema=a["schema"], **row))
         [challenge] = await _fetch(a["schema"], "SELECT send_error, sent_at, code_ciphertext"
                                                 " FROM patient_otp_challenges WHERE id = :c", c=uuid.UUID(challenge_id))
-        assert challenge == {"send_error": "MSG91 SMS is not configured", "sent_at": None, "code_ciphertext": None}
+        assert challenge == {"send_error": "SMS is not configured", "sent_at": None, "code_ciphertext": None}
 
     _run(scenario())
 

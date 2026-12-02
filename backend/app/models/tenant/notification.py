@@ -1,8 +1,9 @@
-"""Patient notifications on MSG91 (A-05).
+"""Patient notifications (A-05; vendor-neutral since A-05b).
 
 ``NotificationTemplate`` is the tenant's template registry: one row per
-(template_key, channel, language) pointing at an approved MSG91 SMS flow or
-WhatsApp template, with the ordered variable names it takes.
+(template_key, channel, language, provider) pointing at the vendor's approved
+template (``provider_template_ref``: MSG91 SMS flow id or WhatsApp template name,
+Twilio Content SID), with the ordered variable names it takes.
 
 ``Notification`` is one patient message request and its delivery state. It is
 written by ``app.services.notifications.send_notification`` in the caller's
@@ -17,7 +18,7 @@ from typing import Optional
 
 from sqlalchemy import JSON, Boolean, CheckConstraint, DateTime, ForeignKey, Index, String, Text, UniqueConstraint, text
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column, synonym
 
 from app.db.base import Base, TimestampMixin
 
@@ -40,21 +41,22 @@ class NotificationStatus(StrEnum):
 class NotificationTemplate(Base, TimestampMixin):
     __tablename__ = "notification_templates"
     __table_args__ = (
-        UniqueConstraint("template_key", "channel", "language", name="uq_notification_templates_key_channel_lang"),
+        UniqueConstraint("template_key", "channel", "language", "provider",
+                         name="uq_notification_templates_key_channel_lang_provider"),
         CheckConstraint("channel IN ('whatsapp', 'sms')", name="ck_notification_templates_channel"),
-        CheckConstraint(
-            "(channel = 'sms' AND msg91_template_id IS NOT NULL)"
-            " OR (channel = 'whatsapp' AND whatsapp_template_name IS NOT NULL)",
-            name="ck_notification_templates_provider_ref",
-        ),
+        CheckConstraint("provider IN ('msg91', 'twilio')", name="ck_notification_templates_provider"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     template_key: Mapped[str] = mapped_column(String(64), nullable=False)
     channel: Mapped[str] = mapped_column(String(16), nullable=False)
     language: Mapped[str] = mapped_column(String(10), nullable=False, default="en", server_default="en")
-    msg91_template_id: Mapped[Optional[str]] = mapped_column(String(100))        # SMS flow template ID
-    whatsapp_template_name: Mapped[Optional[str]] = mapped_column(String(100))
+    provider: Mapped[str] = mapped_column(String(20), nullable=False, default="msg91", server_default="msg91")
+    provider_template_ref: Mapped[str] = mapped_column(String(100), nullable=False)
+    dlt_template_id: Mapped[Optional[str]] = mapped_column(String(30))         # Indian SMS DLT id (reference)
+    # Pre-A-05b names, kept so existing code and fixtures that build MSG91 templates keep working.
+    msg91_template_id = synonym("provider_template_ref")
+    whatsapp_template_name = synonym("provider_template_ref")
     variables: Mapped[list] = mapped_column(_JSON, nullable=False, default=list, server_default=text("'[]'"))
     buttons: Mapped[list] = mapped_column(_JSON, nullable=False, default=list, server_default=text("'[]'"))
     has_document: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("false"))

@@ -29,7 +29,7 @@ from sqlalchemy import func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import settings
-from app.integrations.msg91 import MSG91TimeoutError
+from app.integrations.messaging import MessagingTimeoutError
 from app.models.tenant.notification import Notification, NotificationChannel, NotificationStatus, NotificationTemplate
 from app.models.tenant.patient import Patient
 from app.models.tenant.prescription import Prescription
@@ -54,10 +54,10 @@ class RetryableDeliveryError(Exception):
 
 
 async def default_resolve_client(tenant_schema: str, channel: str) -> Optional[Any]:
-    """The tenant's MSG91 adapter for ``channel``, or None when that channel is not configured."""
+    """The messaging adapter of the vendor the tenant selected for ``channel`` (A-05b), or None when not configured."""
     from app.db.engine import AsyncSessionLocal
     from app.models.public.user import Tenant
-    from app.services.tenant_integration_service import get_msg91_provider
+    from app.services.tenant_integration_service import get_messaging_provider
 
     async with AsyncSessionLocal() as session:
         await session.execute(text("SET search_path TO public"))
@@ -65,9 +65,9 @@ async def default_resolve_client(tenant_schema: str, channel: str) -> Optional[A
         if tenant_id is None:
             return None
         try:
-            return await get_msg91_provider(session=session, tenant_id=tenant_id, channel=channel.upper())
+            return await get_messaging_provider(session=session, tenant_id=tenant_id, channel=channel.upper())
         except (KeyError, ValueError) as exc:
-            logger.info("MSG91 %s not available for tenant schema=%s: %s", channel, tenant_schema, exc)
+            logger.info("%s messaging not available for tenant schema=%s: %s", channel, tenant_schema, exc)
             return None
 
 
@@ -164,8 +164,8 @@ class NotificationDelivery:
         client, send = request
         try:
             result = await send()
-        except MSG91TimeoutError:
-            await self._record_failure(schema, nid, channel, "MSG91 request timed out (not retried to avoid a duplicate)")
+        except MessagingTimeoutError:
+            await self._record_failure(schema, nid, channel, "provider request timed out (not retried to avoid a duplicate)")
             return False
         except Exception as exc:
             reason = str(exc)[:200] or type(exc).__name__
@@ -179,7 +179,7 @@ class NotificationDelivery:
             n = await s.get(Notification, nid, with_for_update=True)
             now = _now()
             n.status, n.channel, n.sent_at, n.failed_at = NotificationStatus.SENT.value, channel, now, None
-            request_id = result.get("request_id") if isinstance(result, dict) else None
+            request_id = (result.get("message_id") or result.get("request_id")) if isinstance(result, dict) else None
             n.provider_message_id = str(request_id) if request_id else None
             wants_sms_later = channel == WHATSAPP and SMS in n.channels and n.sms_attempted_at is None
             n.fallback_due_at = now + self.fallback_delay if wants_sms_later else None
@@ -200,14 +200,20 @@ class NotificationDelivery:
         logger.warning("notification %s: %s send failed", nid, channel)
 
     async def _prepare(self, s: AsyncSession, schema: str, n: Notification, channel: str):
+        # A-05b: the vendor comes from the tenant's route for this channel; the template must be that vendor's.
+        client = await self.resolve_client(schema, channel)
+        if client is None:
+            raise _Unsendable("channel is not configured for this hospital")
+        provider = getattr(client, "provider_name", "msg91")
         template = await s.scalar(select(NotificationTemplate).where(
             NotificationTemplate.template_key == n.template_key,
             NotificationTemplate.channel == channel,
             NotificationTemplate.language == n.language,
+            NotificationTemplate.provider == provider,
             NotificationTemplate.is_active.is_(True),
         ))
         if template is None:
-            raise _Unsendable(f"no active template '{n.template_key}' ({n.language})")
+            raise _Unsendable(f"no active {provider} template '{n.template_key}' ({n.language})")
         patient = await s.get(Patient, n.patient_id)
         phone = (patient.phone or "").strip() if patient else ""
         if not phone:
@@ -226,26 +232,16 @@ class NotificationDelivery:
             else:
                 raise _Unsendable(f"missing template variable '{name}'")
 
-        client = await self.resolve_client(schema, channel)
-        if client is None:
-            raise _Unsendable("channel is not configured for this hospital")
+        buttons = [f"hms:{n.id}:{code}" for code in (template.buttons or [])] if channel == WHATSAPP else []
+        document = link if channel == WHATSAPP and template.has_document else None
+        ref, language = template.provider_template_ref, template.language
 
-        if channel == WHATSAPP:
-            buttons = [f"hms:{n.id}:{code}" for code in (template.buttons or [])]
-
-            async def send():
-                return await client.send_whatsapp_template(
-                    to=phone, template_name=template.whatsapp_template_name, language=template.language,
-                    body_values=values, button_payloads=buttons,
-                    document_url=link if template.has_document else None,
-                    document_filename="prescription.pdf" if template.has_document else None,
-                )
-        else:
-            async def send():
-                return await client.send_sms(
-                    to=phone, template_id=template.msg91_template_id,
-                    variables={f"var{i}": v for i, v in enumerate(values, start=1)},
-                )
+        async def send():
+            return await client.send_template(
+                channel=channel, to=phone, template_ref=ref, language=language, values=values,
+                button_payloads=buttons, document_url=document,
+                document_filename="prescription.pdf" if document else None,
+            )
         return client, send
 
     async def _document_link(self, s: AsyncSession, schema: str, n: Notification) -> str:

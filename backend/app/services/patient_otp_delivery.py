@@ -1,7 +1,8 @@
 """Worker side of patient OTP sign-in (A-08): ``patient.otp_requested``.
 
-Sends the code with the tenant's MSG91 OTP template (SMS route) exactly once, then
-erases the encrypted copy. A code that has expired or was already used is not sent.
+Sends the code through the vendor of the tenant's SMS route exactly once, then erases the
+encrypted copy: MSG91 with its own OTP service, other vendors (Twilio, A-05b) with the tenant's
+``otp`` SMS template (variables ``otp`` and ``expiry_minutes``). A code that has expired or was already used is not sent.
 Failures are not retried: the code is short-lived and the patient can ask for a new
 one. Nothing here logs the phone number or the code.
 """
@@ -14,11 +15,13 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Optional
 
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.models.tenant.client_auth import PatientOtpChallenge
+from app.models.tenant.notification import NotificationTemplate
 from app.services.notification_delivery import ResolveClient, default_resolve_client
+from app.services.notifications import TemplateKey
 from app.services.patient_auth import OTP_REQUESTED, decrypt_code
 from app.worker.outbox_consumer import HandlerRegistry, OutboxMessage, quoted_schema
 
@@ -61,11 +64,14 @@ class PatientOtpDelivery:
         error: Optional[str] = None
         client = await self.resolve_client(schema, "sms")
         if client is None:
-            error = "MSG91 SMS is not configured"
+            error = "SMS is not configured"
         else:
             try:
-                await client.send_otp(to=phone, otp=code, expiry_minutes=minutes_left)
-            except Exception as exc:          # provider errors never contain the code (MSG91Error)
+                if hasattr(client, "send_otp"):                 # vendor OTP service (MSG91)
+                    await client.send_otp(to=phone, otp=code, expiry_minutes=minutes_left)
+                else:
+                    error = await self._send_with_template(schema, client, phone, code, minutes_left)
+            except Exception as exc:          # provider errors never contain the code (MessagingError)
                 error = (type(exc).__name__ if not str(exc) else str(exc))[:200]
 
         async with self._session(schema) as s:
@@ -80,3 +86,24 @@ class PatientOtpDelivery:
             logger.warning("patient OTP %s not sent: %s", challenge_id, error)
         else:
             logger.info("patient OTP %s sent", challenge_id)
+
+    async def _send_with_template(self, schema: str, client, phone: str, code: str, minutes: int) -> Optional[str]:
+        """Send the code with the tenant's ``otp`` SMS template for this vendor; an error text, or None when sent."""
+        provider = getattr(client, "provider_name", "")
+        async with self._session(schema) as s:
+            template = await s.scalar(select(NotificationTemplate).where(
+                NotificationTemplate.template_key == TemplateKey.OTP,
+                NotificationTemplate.channel == "sms",
+                NotificationTemplate.provider == provider,
+                NotificationTemplate.is_active.is_(True),
+            ).order_by(NotificationTemplate.language))
+            if template is None:
+                return f"no active {provider} 'otp' SMS template"
+            values_by_name = {"otp": code, "expiry_minutes": str(minutes)}
+            names = list(template.variables or [])
+            if any(name not in values_by_name for name in names):
+                return "the 'otp' template may only use the variables otp and expiry_minutes"
+            ref, language = template.provider_template_ref, template.language
+        await client.send_template(channel="sms", to=phone, template_ref=ref, language=language,
+                                   values=[values_by_name[name] for name in names])
+        return None

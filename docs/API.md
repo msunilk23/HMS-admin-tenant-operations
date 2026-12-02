@@ -169,6 +169,33 @@ appointment counts against slot capacity like a scheduled one).
 - Rescheduling queues `appt_rescheduled` and cancelling queues `appt_cancelled` (MSG91 via the outbox; sent only
   when the tenant has those templates). Walk-ins get no message.
 
+## Vendor-neutral patient messaging (A-05b)
+
+Each hospital chooses its vendor per channel (`PUT /api/v1/integrations/communication-routes/{SMS|WHATSAPP}`):
+MSG91 or Twilio. Patient messages, OTP and delivery reports go through that vendor.
+
+- Templates (`/api/v1/notification-templates`, hospital admin; screen: Admin → Message Templates) now have
+  `provider` (`msg91` | `twilio`, default `msg91`), `provider_template_ref` and optional `dlt_template_id`
+  (digits; Indian SMS DLT registration, kept for reference). One template per key, channel, language and vendor.
+  - MSG91: SMS → flow id; WhatsApp → template name (per-message quick-reply payloads and document header supported).
+  - Twilio: Content SID (`HX` + 32 hex) for WhatsApp and SMS; values are sent as `ContentVariables` `{"1": …}` in the
+    listed variable order; a WhatsApp media template takes the document URL as its **last** variable. Quick-reply
+    buttons are defined in the Twilio template itself (per-message payloads are not supported).
+  - Still accepted: `msg91_template_id` (SMS) and `whatsapp_template_name` (WhatsApp) mean `provider=msg91` with that
+    ref; reads return them for MSG91 templates.
+- `GET /api/v1/notification-templates/keys` — the keys HMS sends, with a description, the variables a template may
+  use and the allowed channels (`otp` is SMS only, variables `otp`, `expiry_minutes`).
+- Delivery uses the template registered for the vendor of the channel's route; with none, the message is recorded as
+  unsendable ("no active twilio template …"). A vendor timeout is never retried (it may have been sent).
+- Patient OTP: MSG91 uses its OTP service as before; Twilio sends the tenant's `otp` SMS template.
+- `POST /api/v1/integrations/webhooks/twilio/{integration_endpoint_id}` — Twilio status callbacks (form-encoded).
+  `X-Twilio-Signature` is checked with the connection's auth token over `PUBLIC_BASE_URL` + path (403 if missing or
+  wrong); 404 unknown endpoint; per-IP rate limit (429). `MessageStatus` sent/delivered/read/failed/undelivered update
+  the notification (forward only). HMS sets this URL as `StatusCallback` on every Twilio message when
+  `PUBLIC_BASE_URL` is set.
+- Twilio connection fields: `account_sid`, `api_key_sid`, `sender_phone_number` and/or `messaging_service_sid` (SMS),
+  `whatsapp_sender` (WhatsApp); secrets `api_key_secret`, `auth_token` (needed to verify status callbacks).
+
 ## Holds, confirmations and reminders (A-11)
 
 - `POST /api/v1/appointments/holds` — receptionist, hospital_admin; same body and checks as booking. Creates a `held`
