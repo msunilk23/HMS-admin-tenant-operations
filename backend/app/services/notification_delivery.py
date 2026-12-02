@@ -35,6 +35,7 @@ from app.models.tenant.patient import Patient
 from app.models.tenant.prescription import Prescription
 from app.services.document_links import DocumentLinkError, document_link_url
 from app.services.notifications import DOCUMENT_LINK_VARIABLE
+from app.models.tenant.outbox_event import OutboxEvent, OutboxStatus
 from app.services.outbox import EventType, emit_event
 from app.services.prescription_document import ensure_prescription_document
 from app.worker.outbox_consumer import HandlerRegistry, OutboxMessage, quoted_schema
@@ -260,7 +261,32 @@ class NotificationDelivery:
         except DocumentLinkError as exc:
             raise _Unsendable(str(exc)) from None
 
-    # ── periodic job ─────────────────────────────────────────────────────────
+    # ── periodic jobs ────────────────────────────────────────────────────────
+
+    async def fail_dead_notifications(self, schema: str, now: Optional[datetime] = None) -> int:
+        """A-10a: notifications still ``queued`` whose ``notification.requested`` event went ``dead``
+        (retries exhausted, e.g. repeated document failures) become ``failed``."""
+        now = now or _now()
+        dead = select(OutboxEvent.aggregate_id).where(
+            OutboxEvent.aggregate_type == "notification",
+            OutboxEvent.event_type == EventType.NOTIFICATION_REQUESTED,
+            OutboxEvent.status == OutboxStatus.DEAD.value,
+        )
+        async with self._session(schema) as s:
+            rows = (await s.execute(
+                select(Notification)
+                .where(Notification.status == NotificationStatus.QUEUED.value, Notification.id.in_(dead))
+                .limit(200)
+                .with_for_update(skip_locked=True)
+            )).scalars().all()
+            for n in rows:
+                n.status, n.failed_at = NotificationStatus.FAILED.value, now
+                reason = "delivery gave up: the send job failed on every retry"
+                n.error = f"{n.error}; {reason}" if n.error else reason
+            await s.commit()
+        if rows:
+            logger.warning("%d notification(s) failed after their send job died in tenant schema=%s", len(rows), schema)
+        return len(rows)
 
     async def schedule_fallbacks(self, schema: str, now: Optional[datetime] = None) -> int:
         """Queue an SMS for WhatsApp messages still undelivered (or failed) at ``fallback_due_at``."""

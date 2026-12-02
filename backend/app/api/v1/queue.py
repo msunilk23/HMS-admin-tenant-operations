@@ -21,6 +21,7 @@ from app.core.dependencies import ensure_feature_enabled, get_current_user, requ
 from app.core.config import settings
 from app.core.razorpay_service import create_razorpay_order
 from app.db.engine import get_session
+from app.models.tenant.appointment import Appointment
 from app.models.tenant.department import Department
 from app.models.tenant.doctor import Doctor
 from app.models.tenant.invoice import Invoice
@@ -31,6 +32,7 @@ from app.schemas.queue import CancelTokenRequest, QueueTokenCreate, QueueTokenRe
 from app.schemas.queue_summary import QueueStageSummary, QueueSummaryRead
 from app.services.audit_service import record_audit
 from app.services.queue_sla import queue_stage_summary
+from app.services.appointment_status import actor_id, can_transition, set_status
 from app.services.facility_service import default_facility
 from app.services.outbox import EventType, appointment_payload, emit_event
 from app.services.token_allocation import TokenAllocationConflict, allocate_and_create_token
@@ -69,9 +71,25 @@ async def issue_token(
 
     now = datetime.now(timezone.utc)
 
+    # A-10a: a token for an existing appointment checks that appointment in.
+    appointment_id = payload.appointment_id
+    linked_appt = None
+    if appointment_id is not None:
+        linked_appt = (await session.execute(
+            select(Appointment).where(Appointment.id == appointment_id).with_for_update()
+        )).scalar_one_or_none()
+        if linked_appt is None:
+            raise HTTPException(status_code=404, detail="Appointment not found")
+        if linked_appt.patient_id != payload.patient_id:
+            raise HTTPException(status_code=400, detail="The appointment belongs to another patient")
+        if linked_appt.status == "checked_in":
+            raise HTTPException(status_code=409, detail="The appointment is already checked in")
+        if not can_transition(linked_appt.status, "checked_in"):
+            raise HTTPException(status_code=400,
+                                detail=f"Appointment status '{linked_appt.status}' cannot be checked in")
+
     # A-09: a walk-in for a doctor becomes an appointment in the doctor's session today
     # (free slot, else overflow, else refused unless overridden with a reason).
-    appointment_id = payload.appointment_id
     walkin = None
     if payload.doctor_id and appointment_id is None:
         walkin_doctor = await session.get(Doctor, payload.doctor_id)
@@ -153,6 +171,8 @@ async def issue_token(
     # visits.facility_id is NOT NULL since 0092: the walk-in session's facility, else the default one.
     if walkin is not None:
         visit_facility_id = walkin.appointment.facility_id
+    elif linked_appt is not None:
+        visit_facility_id = linked_appt.facility_id
     else:
         facility = await default_facility(session)
         visit_facility_id = facility.id if facility else None
@@ -186,9 +206,12 @@ async def issue_token(
         VisitTransitionSource.RECEPTION,
     )
 
-    if walkin is not None:
-        emit_event(session, EventType.APPOINTMENT_CHECKED_IN, ("appointment", walkin.appointment.id), {
-            **appointment_payload(walkin.appointment),
+    if linked_appt is not None:
+        set_status(session, linked_appt, "checked_in", actor_id(current_user))
+    checked_in_appt = walkin.appointment if walkin is not None else linked_appt
+    if checked_in_appt is not None:
+        emit_event(session, EventType.APPOINTMENT_CHECKED_IN, ("appointment", checked_in_appt.id), {
+            **appointment_payload(checked_in_appt),
             "visit_id": visit.id,
             "token_id": token.id,
             "token_no": token.token_no,

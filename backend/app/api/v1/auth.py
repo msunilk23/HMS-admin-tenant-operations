@@ -46,8 +46,9 @@ async def _load_enabled_features(tenant_id, session: AsyncSession) -> list[str]:
     return features
 
 
-async def _load_default_pharmacy_facility(tenant: Tenant, session: AsyncSession) -> str | None:
-    """Return the only active pharmacy facility for a tenant, if unambiguous."""
+async def _load_login_facility(tenant: Tenant, session: AsyncSession) -> str | None:
+    """The facility for the token: the only active pharmacy facility if unambiguous, else the
+    tenant's default facility (A-10a; check-in needs a facility)."""
     schema = tenant.schema_name
     if not schema.replace("_", "").isalnum():
         return None
@@ -60,7 +61,12 @@ async def _load_default_pharmacy_facility(tenant: Tenant, session: AsyncSession)
         {"tenant_id": tenant.id},
     )
     facility_ids = [row[0] for row in rows]
-    return str(facility_ids[0]) if len(facility_ids) == 1 else None
+    if len(facility_ids) == 1:
+        return str(facility_ids[0])
+    default = await session.scalar(text(
+        f'SELECT id FROM "{schema}".facilities WHERE is_default AND is_active LIMIT 1'
+    ))
+    return str(default) if default else None
 
 
 @router.post("/login", response_model=TokenResponse)
@@ -106,7 +112,7 @@ async def login(payload: LoginRequest, session: AsyncSession = Depends(get_sessi
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Hospital account is inactive",
             )
-        facility_id = await _load_default_pharmacy_facility(tenant, session)
+        facility_id = await _load_login_facility(tenant, session)
         extra_claims = {
             "role": user.role,
             "tenant_id": str(user.tenant_id),
@@ -205,7 +211,7 @@ async def refresh(payload: RefreshRequest, session: AsyncSession = Depends(get_s
         tenant = tenant_result.scalar_one_or_none()
         if not tenant or not tenant.is_active:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Hospital account is inactive")
-        facility_id = await _load_default_pharmacy_facility(tenant, session)
+        facility_id = await _load_login_facility(tenant, session)
         extra_claims = {
             "role": user.role,
             "tenant_id": str(user.tenant_id),
@@ -312,7 +318,7 @@ async def change_password(
         tenant = (await session.execute(select(Tenant).where(Tenant.id == user.tenant_id))).scalar_one_or_none()
         if not tenant or not tenant.is_active:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Hospital account is inactive")
-        facility_id = await _load_default_pharmacy_facility(tenant, session)
+        facility_id = await _load_login_facility(tenant, session)
         extra_claims = {
             "role": user.role,
             "tenant_id": str(user.tenant_id),

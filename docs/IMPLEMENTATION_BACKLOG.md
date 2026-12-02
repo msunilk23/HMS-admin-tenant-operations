@@ -304,6 +304,26 @@ appointment can no longer be rescheduled or cancelled.
 (3) Frontend no-show button. (4) A wrongly marked no-show can't be undone (terminal) → decide if an admin correction is
 needed.
 
+### [ ] A-10a Follow-ups before A-11 — week 3 — follow-up to A-05, A-06, A-08, A-09, A-10
+**Goal:** Close the small follow-ups that affect the pilot or A-11 before starting A-11 (agreed 2 Dec).
+**Scope:**
+1. Login: when the tenant has no single active pharmacy facility, the token's `facility_id` falls back to the
+   default facility (A-06 #1; appointment check-in returns 403 without it).
+2. `POST /api/v1/queue` with an `appointment_id`: the appointment must belong to the patient and allow check-in;
+   it is marked `checked_in` (history + `appointment.checked_in`) (A-10 #2).
+3. Worker job: a notification still `queued` whose `notification.requested` event is `dead` becomes `failed`
+   (A-05 #12; reminders in A-11 multiply notification volume).
+4. Rate limit on the MSG91 webhook, per client IP, fail open (A-05 #8, A-08 #1).
+5. Test hygiene: `test_pf1_migration_contract` restores the database to head (A-08 #5).
+6. Reception (frontend): a refused walk-in shows the "session full" message and lets the receptionist enter an
+   override reason; other issue errors are shown (A-09 #1).
+7. Doctor schedules (frontend): overflow capacity on new sessions and editable on existing ones (A-09 #2).
+8. Appointments (frontend): "No-show" button for past scheduled/confirmed appointments (A-10 #3).
+9. Undo a wrong no-show: hospital admin, same tenant-local day as the slot, reason required → back to
+   `scheduled`; history, outbox event and audit (A-10 #4). Backend + button.
+**Acceptance criteria:** each item covered by a test (backend pytest; frontend vitest for 6–9 where logic is
+testable); full backend suite and frontend lint/type-check/unit tests green.
+
 ### [ ] A-11 Holds, confirmations and reminders — week 3 — depends A-05, A-07
 **Scope:** `hold` → `confirm` flow with `hold_expires_at` (default 5 min); worker releases expired holds;
 reminders day before (configurable time) and 2 h before; no reminder for cancelled/checked-in.

@@ -11,6 +11,7 @@ if TYPE_CHECKING:
     from app.services.notification_delivery import NotificationDelivery
 
 NOTIFICATION_FALLBACK_INTERVAL_SECONDS = 60
+DEAD_NOTIFICATION_INTERVAL_SECONDS = 300
 
 
 def default_jobs(delivery: Optional["NotificationDelivery"] = None,
@@ -25,6 +26,9 @@ def default_jobs(delivery: Optional["NotificationDelivery"] = None,
         # A-05: SMS fallback for WhatsApp messages still undelivered after the delay.
         PeriodicJob(name="notification_fallback", interval_seconds=NOTIFICATION_FALLBACK_INTERVAL_SECONDS,
                     func=delivery.schedule_fallbacks, per_tenant=True),
+        # A-10a: queued notifications whose send job died → failed.
+        PeriodicJob(name="notification_dead_events", interval_seconds=DEAD_NOTIFICATION_INTERVAL_SECONDS,
+                    func=delivery.fail_dead_notifications, per_tenant=True),
         # A-10: past-day unattended appointments → no_show.
         PeriodicJob(name="appointment_no_show", interval_seconds=NO_SHOW_INTERVAL_SECONDS,
                     func=AppointmentNoShowJob(session_factory=session_factory).run, per_tenant=True),

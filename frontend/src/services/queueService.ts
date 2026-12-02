@@ -10,6 +10,7 @@ export interface QueueTokenCreate {
   priority?: string
   priority_reason?: string
   waive_fee?: boolean
+  walkin_override_reason?: string   // A-09: register a walk-in although the session is full
 }
 
 export interface QueueTokenUpdate {

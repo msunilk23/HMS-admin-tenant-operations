@@ -7,6 +7,7 @@ import { patientService } from '@/services/patientService'
 import { departmentService, doctorService, billingService } from '@/services/clinicalService'
 import { RegisterPatientModal } from '@/components/shared/RegisterPatientModal'
 import type { Doctor, Patient, QueueToken, Invoice } from '@/types/common'
+import { issueErrorFrom, type IssueError } from './issueError'
 
 const PRIORITY_BADGE: Record<string, string> = {
   emergency: 'bg-red-100 text-red-700',
@@ -27,6 +28,8 @@ export default function QueuePage() {
   const [searchParams, setSearchParams] = useSearchParams()
   const [issueForm, setIssueForm] = useState(false)
   const [issueStep, setIssueStep] = useState<'form' | 'confirm'>('form')
+  const [issueError, setIssueError] = useState<IssueError | null>(null)
+  const [overrideReason, setOverrideReason] = useState('')
   const [patientSearch, setPatientSearch] = useState('')
   const [selectedPatient, setSelectedPatient] = useState<Patient | null>(null)
   const [priority, setPriority] = useState('normal')
@@ -129,7 +132,11 @@ export default function QueuePage() {
     setSelectedDoctorId('')
     setWaiveFee(false)
     setPayMode('cash')
+    setIssueError(null)
+    setOverrideReason('')
   }
+
+  const needsOverride = issueError?.kind === 'session_full'
 
   const { mutate: issueToken, isPending: issuing } = useMutation({
     mutationFn: () => queueService.issue({
@@ -140,7 +147,9 @@ export default function QueuePage() {
       priority,
       priority_reason: priorityReason || undefined,
       waive_fee: waiveFee,
+      walkin_override_reason: needsOverride && overrideReason.trim() ? overrideReason.trim() : undefined,
     }),
+    onError: (error) => setIssueError(issueErrorFrom(error)),
     onSuccess: (token) => {
       qc.invalidateQueries({ queryKey: ['queue'] })
       closeIssue()
@@ -698,19 +707,40 @@ export default function QueuePage() {
                   </div>
                 )}
 
+                {issueError && (
+                  <div role="alert" className={`rounded-xl px-4 py-3 text-sm ${needsOverride ? 'bg-amber-50 border border-amber-200 text-amber-800' : 'bg-red-50 border border-red-200 text-red-700'}`}>
+                    <p>{issueError.message}</p>
+                    {needsOverride && (
+                      <label className="block mt-2 text-xs font-medium text-amber-900">
+                        Override reason (required to register anyway)
+                        <textarea
+                          value={overrideReason}
+                          onChange={e => setOverrideReason(e.target.value)}
+                          maxLength={500}
+                          rows={2}
+                          className="mt-1 block w-full border border-amber-300 rounded-lg px-3 py-2 text-sm text-gray-900"
+                          placeholder="e.g. Doctor agreed to see the patient"
+                        />
+                      </label>
+                    )}
+                  </div>
+                )}
+
                 <div className="flex gap-3 pt-1">
-                  <button onClick={() => setIssueStep('form')}
+                  <button onClick={() => { setIssueStep('form'); setIssueError(null); setOverrideReason('') }}
                     className="flex-1 border border-gray-300 text-gray-700 py-2.5 rounded-lg text-sm font-medium hover:bg-gray-50">
                     Back
                   </button>
                   <button
-                    disabled={issuing}
+                    disabled={issuing || (needsOverride && !overrideReason.trim())}
                     onClick={() => issueToken()}
                     className="flex-1 bg-primary text-white py-2.5 rounded-lg text-sm font-medium hover:bg-primary/90 disabled:opacity-50"
                   >
                     {issuing
                       ? 'Issuing…'
-                      : (fee > 0 && !waiveFee && payMode === 'cash')
+                      : needsOverride
+                        ? 'Register anyway (override)'
+                        : (fee > 0 && !waiveFee && payMode === 'cash')
                         ? 'Issue Token & Collect Cash'
                         : 'Confirm & Issue Token'}
                   </button>

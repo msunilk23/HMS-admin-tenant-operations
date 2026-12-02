@@ -169,6 +169,21 @@ appointment counts against slot capacity like a scheduled one).
 - Rescheduling queues `appt_rescheduled` and cancelling queues `appt_cancelled` (MSG91 via the outbox; sent only
   when the tenant has those templates). Walk-ins get no message.
 
+## Follow-ups before A-11 (A-10a)
+
+- Login and token refresh: the token's `facility_id` is the tenant's only active pharmacy facility, else the default
+  facility (before, tenants with no or several pharmacy locations got none, so check-in answered 403).
+- `POST /api/v1/queue` with an `appointment_id`: 404 unknown appointment; 400 when it belongs to another patient or its
+  status cannot be checked in; 409 when it is already checked in. Otherwise the appointment becomes `checked_in`
+  (history + `appointment.checked_in`) and the visit takes its facility.
+- `POST /api/v1/appointments/{id}/revert-no-show` — hospital_admin only; body `{"reason": "..."}` (required, max 500).
+  Only a `no_show` whose slot is today (tenant timezone); back to `scheduled`. Writes history (reason), the event
+  `appointment.no_show_reverted` and an audit entry `NO_SHOW_REVERTED`.
+- The MSG91 webhook is limited per client IP (`MSG91_WEBHOOK_RATE_LIMIT_PER_MINUTE`, default 600; 429 when exceeded;
+  fails open without Redis).
+- Worker job `notification_dead_events` (every 5 min, per tenant): a notification still `queued` whose
+  `notification.requested` event is `dead` becomes `failed` with an error note.
+
 ## Walk-ins through appointments (A-09)
 
 - Doctor schedules have `overflow_capacity` (create/update/read; integer ≥ 0, default 0): how many walk-ins a
