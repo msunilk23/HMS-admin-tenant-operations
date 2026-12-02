@@ -1,7 +1,9 @@
-"""A-07: appointment status changes with history.
+"""A-07: appointment status changes with history; A-10: allowed transitions.
 
 Every change of ``Appointment.status`` goes through :func:`set_status`, which also writes an
-``appointment_status_history`` row (from, to, actor, reason, at) in the same transaction.
+``appointment_status_history`` row (from, to, actor, reason, at) in the same transaction and
+refuses transitions not in :data:`ALLOWED_TRANSITIONS` (:class:`AppointmentTransitionError`).
+``completed``, ``cancelled`` and ``no_show`` are terminal.
 """
 from __future__ import annotations
 
@@ -12,6 +14,27 @@ from typing import Any, Optional
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.tenant.appointment import Appointment, AppointmentStatusHistory
+
+# A new appointment starts held (A-11), scheduled (booking) or checked_in (walk-in, A-09).
+INITIAL_STATUSES = frozenset({"held", "scheduled", "checked_in"})
+ALLOWED_TRANSITIONS: dict[str, frozenset[str]] = {
+    "held": frozenset({"scheduled", "confirmed", "cancelled"}),
+    "scheduled": frozenset({"confirmed", "checked_in", "cancelled", "no_show"}),
+    "confirmed": frozenset({"scheduled", "checked_in", "cancelled", "no_show"}),   # → scheduled: reschedule
+    "checked_in": frozenset({"completed", "cancelled"}),
+    "completed": frozenset(),
+    "cancelled": frozenset(),
+    "no_show": frozenset(),
+}
+TERMINAL_STATUSES = frozenset(s for s, targets in ALLOWED_TRANSITIONS.items() if not targets)
+
+
+class AppointmentTransitionError(ValueError):
+    """The appointment cannot move from its current status to the requested one."""
+
+
+def can_transition(from_status: Optional[str], to_status: str) -> bool:
+    return to_status in ALLOWED_TRANSITIONS.get(from_status or "", frozenset())
 
 
 def actor_id(current_user: dict | None) -> Optional[uuid.UUID]:
@@ -34,10 +57,15 @@ def set_status(
     """Set ``appt.status`` and record the change. ``initial`` records a new booking (from = NULL).
 
     No row is written when the status does not change (e.g. rescheduling a scheduled appointment).
+    Raises :class:`AppointmentTransitionError` for a transition that is not allowed.
     """
     from_status: Any = None if initial else appt.status
     if not initial and from_status == to_status:
         return None
+    if initial and to_status not in INITIAL_STATUSES:
+        raise AppointmentTransitionError(f"A new appointment cannot start as '{to_status}'")
+    if not initial and not can_transition(from_status, to_status):
+        raise AppointmentTransitionError(f"Appointment status '{from_status}' cannot change to '{to_status}'")
     appt.status = to_status
     if to_status == "cancelled":
         appt.cancel_reason = reason
