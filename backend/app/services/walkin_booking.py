@@ -33,14 +33,13 @@ from app.models.tenant.appointment import Appointment
 from app.models.tenant.doctor_schedule import DoctorSchedule
 from app.models.tenant.doctor_schedule_exception import DoctorScheduleException
 from app.models.tenant.patient import Patient
-from app.services.appointment_status import actor_id, set_status
+from app.services.appointment_status import actor_id, occupies_capacity, set_status
 from app.services.audit_service import record_audit
 from app.services.doctor_availability_service import active_schedules, tenant_timezone
 from app.services.facility_service import default_facility
 from app.services.outbox import EventType, appointment_payload, emit_event
 
 SLOT, OVERFLOW, OVERRIDE, UNSCHEDULED = "slot", "overflow", "override", "unscheduled"
-INACTIVE_STATUSES = ("cancelled", "no_show")
 OVERRIDE_REASON_MAX = 500
 
 
@@ -123,8 +122,8 @@ async def _lock_schedule(session: AsyncSession, schedule_id: uuid.UUID) -> None:
         await session.execute(select(DoctorSchedule.id).where(DoctorSchedule.id == schedule_id).with_for_update())
 
 
-def _active(doctor_id: uuid.UUID):
-    return (Appointment.doctor_id == doctor_id, Appointment.status.notin_(INACTIVE_STATUSES))
+def _active(doctor_id: uuid.UUID, now: datetime):
+    return (Appointment.doctor_id == doctor_id, occupies_capacity(now))
 
 
 async def book_walkin(
@@ -153,7 +152,7 @@ async def book_walkin(
     await _lock_schedule(session, schedule.id)
     booked = dict((await session.execute(
         select(Appointment.slot_time, func.count(Appointment.id)).where(
-            *_active(doctor_id), Appointment.slot_kind == SLOT, Appointment.slot_time.in_(found.slots),
+            *_active(doctor_id, now), Appointment.slot_kind == SLOT, Appointment.slot_time.in_(found.slots),
         ).group_by(Appointment.slot_time))).all())
     booked = {_as_utc(slot): count for slot, count in booked.items()}
     free = next((slot for slot in found.slots if booked.get(slot, 0) < schedule.capacity), None)
@@ -162,7 +161,7 @@ async def book_walkin(
                        SLOT, "walk-in")
 
     overflow_used = await session.scalar(select(func.count(Appointment.id)).where(
-        *_active(doctor_id), Appointment.slot_kind == OVERFLOW,
+        *_active(doctor_id, now), Appointment.slot_kind == OVERFLOW,
         Appointment.slot_time >= found.start, Appointment.slot_time < found.end)) or 0
     overflow_time = max(now, found.start)
     if overflow_used < schedule.overflow_capacity:

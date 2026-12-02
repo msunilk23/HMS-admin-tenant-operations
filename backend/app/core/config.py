@@ -46,6 +46,10 @@ class Settings(BaseSettings):
 
     # Public (patient) and field API (A-08). Patient/field tokens are signed with
     # keys derived from SECRET_KEY for that purpose only, never the staff key.
+    APPOINTMENT_HOLD_MINUTES: int = 5                  # A-11: a held slot is reserved this long
+    REMINDER_DAY_BEFORE_LOCAL_TIME: str = "18:00"      # A-11: tenant-local time of the day-before reminder
+    REMINDER_HOURS_BEFORE: int = 2                     # A-11: second reminder this many hours before
+    NOTIFICATION_VARIABLES_RETENTION_DAYS: int = 30    # A-11: clear message variables after sent/failed
     MSG91_WEBHOOK_RATE_LIMIT_PER_MINUTE: int = 600   # per IP (A-10a); MSG91 sends reports in bursts
     PUBLIC_RATE_LIMIT_PER_MINUTE: int = 120           # per IP, all /api/public/v1/{slug}/... routes
     PATIENT_ACCESS_TOKEN_MINUTES: int = 15

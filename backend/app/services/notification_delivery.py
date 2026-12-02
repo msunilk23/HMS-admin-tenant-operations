@@ -25,7 +25,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Optional
 
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import settings
@@ -262,6 +262,28 @@ class NotificationDelivery:
             raise _Unsendable(str(exc)) from None
 
     # ── periodic jobs ────────────────────────────────────────────────────────
+
+    async def clear_old_variables(self, schema: str, now: Optional[datetime] = None) -> int:
+        """A-11 (data minimisation): empty ``variables`` (patient first name, UHID, …) of notifications
+        sent or failed more than ``NOTIFICATION_VARIABLES_RETENTION_DAYS`` ago. Template key, status and
+        timestamps stay for the audit trail. Queued notifications are never touched."""
+        cutoff = (now or _now()) - timedelta(days=settings.NOTIFICATION_VARIABLES_RETENTION_DAYS)
+        async with self._session(schema) as s:
+            result = await s.execute(
+                update(Notification)
+                .where(
+                    Notification.status != NotificationStatus.QUEUED.value,
+                    func.coalesce(Notification.sent_at, Notification.failed_at) < cutoff,
+                    Notification.variables != {},
+                )
+                .values(variables={})
+                .execution_options(synchronize_session=False)
+            )
+            await s.commit()
+        cleared = result.rowcount or 0
+        if cleared:
+            logger.info("cleared variables of %d old notification(s) in tenant schema=%s", cleared, schema)
+        return cleared
 
     async def fail_dead_notifications(self, schema: str, now: Optional[datetime] = None) -> int:
         """A-10a: notifications still ``queued`` whose ``notification.requested`` event went ``dead``

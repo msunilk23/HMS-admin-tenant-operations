@@ -71,10 +71,12 @@ A-05 #15). Register each key for `whatsapp` (template name) and `sms` (flow id),
 | `appt_rescheduled` | same as `appt_confirmed` (new time) | reschedule (A-10) |
 | `appt_cancelled` | same as `appt_confirmed` (cancelled time) | cancel (A-10) |
 | `patient_welcome` | `patient_name`, `hospital_name`, `uhid` | registration |
+| `appt_reminder` | same as `appt_confirmed` | day-before and 2-hours-before reminders (A-11) |
 | `prescription_ready` | `patient_name`, `hospital_name`, `doctor_name`, `document_link` | consultation completion |
 
-- [ ] All five registered for both channels (missing ones are recorded as unsendable, not sent).
-- [ ] Reminder templates come with A-11, doctor-delayed/unavailable with A-12 — add them here then.
+- [ ] All six registered for both channels (missing ones are recorded as unsendable, not sent).
+- [ ] Reminder timing: `REMINDER_DAY_BEFORE_LOCAL_TIME` (default 18:00 tenant time) and `REMINDER_HOURS_BEFORE`
+      (default 2) in `.env` — one setting for all hospitals for now. Doctor-delayed/unavailable templates come with A-12.
 
 **Public website / app access**
 
@@ -98,7 +100,8 @@ A-05 #15). Register each key for `whatsapp` (template name) and `sms` (flow id),
       on PostgreSQL (`visits.facility_id` NOT NULL) until #27. Check staging/production logs for 500s on that route
       and re-register affected patients if needed.
 - [ ] Worker log: periodic jobs run (`routing_expiry`, `notification_fallback`, `notification_dead_events`,
-      `appointment_no_show`); no outbox events piling up as `dead`
+      `appointment_no_show`, `appointment_hold_expiry`, `appointment_reminders`,
+      `notification_variables_retention`); no outbox events piling up as `dead`
       (`SELECT event_type, count(*) FROM <schema>.outbox_events WHERE status = 'dead' GROUP BY 1`).
 - [ ] Notifications stuck or failed: `SELECT template_key, status, error FROM <schema>.notifications
       WHERE status IN ('queued', 'failed') ORDER BY created_at DESC LIMIT 50` — usually a missing template or route.

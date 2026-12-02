@@ -1,4 +1,3 @@
-import asyncio
 import os
 import uuid
 from datetime import date, datetime, time, timedelta, timezone
@@ -307,61 +306,10 @@ async def test_cancelled_appointments_release_capacity(session):
     assert match.is_available is True
 
 
-@pytest.mark.asyncio
-async def test_last_capacity_booking_is_concurrency_safe(session):
-    doctor = _make_doctor()
-    target_date = _future_weekday(_MONDAY)
-    schedule = DoctorSchedule(
-        id=uuid.uuid4(),
-        facility_id=_FACILITY_ID,
-        doctor_id=doctor.id,
-        department_id=uuid.uuid4(),
-        weekday=target_date.weekday(),
-        start_time=time(9, 0),
-        end_time=time(9, 30),
-        slot_duration_minutes=30,
-        capacity=2,
-        effective_from=target_date,
-        effective_to=target_date,
-        is_active=True,
-    )
-    slot_time = _ist_slot(target_date, 9)
-    session.add_all([doctor, schedule])
-    await session.commit()
-
-    async def book_for(patient_id: uuid.UUID):
-        async with async_sessionmaker(bind=session.bind, expire_on_commit=False, class_=AsyncSession)() as s:
-            patient = await s.get(Patient, patient_id)
-            if patient is None:
-                raise RuntimeError("missing patient")
-            return await book_appointment(
-                payload=AppointmentCreate(
-                    patient_id=patient_id,
-                    doctor_id=doctor.id,
-                    slot_time=slot_time,
-                    type="phone",
-                ),
-                session=s,
-                current_user={"sub": str(uuid.uuid4()), "role": "receptionist", "tenant_schema": "tenant_1"},
-            )
-
-    patient_rows = [
-        _make_patient(id=uuid.uuid4(), uhid=f"UHID{idx:03d}")
-        for idx in range(20, 23)
-    ]
-    async with async_sessionmaker(bind=session.bind, expire_on_commit=False, class_=AsyncSession)() as s:
-        s.add_all(patient_rows)
-        await s.commit()
-
-    results = await asyncio.gather(
-        *[book_for(patient.id) for patient in patient_rows],
-        return_exceptions=True,
-    )
-    successful = [r for r in results if not isinstance(r, Exception)]
-    failed = [r for r in results if isinstance(r, Exception)]
-
-    assert len(successful) == 2
-    assert len(failed) == 1
+# test_last_capacity_booking_is_concurrency_safe moved to PostgreSQL in A-11
+# (tests/test_holds_reminders_a11.py::test_last_capacity_booking_is_concurrency_safe_on_postgres): the in-process
+# asyncio.Lock it relied on was removed, and in-memory SQLite shares one connection between sessions, so it cannot
+# exercise the schedule row lock that actually guarantees capacity.
 
 
 @pytest.mark.asyncio
