@@ -364,7 +364,7 @@ booking lock removed; the SQLite booking concurrency test moved to PostgreSQL. C
 (2) Both reminders share `appt_reminder`. (3) Nothing sets `confirmed` yet (reply buttons, A-12). (4) Public hold
 flow for the website is A-24.
 
-### [ ] A-05b Vendor-neutral patient messaging — week 4 — depends A-05, A-08; before A-12 and the pilot (G3)
+### [x] A-05b Vendor-neutral patient messaging — week 4 — depends A-05, A-08; before A-12 and the pilot (G3)
 **Decision (2 Dec):** each hospital has its own messaging account and may use a different vendor (MSG91, Twilio, …);
 the hospital admin enters the account details and templates. Other vendors are added later as enhancements.
 **Context:** vendor credentials per hospital (Integrations admin) and the vendor per channel (communication routes)
@@ -384,6 +384,16 @@ MSG91-specific ids (`msg91_template_id`, `whatsapp_template_name`).
 **Acceptance criteria:** the same notification is sent via MSG91 or Twilio depending on the tenant's route (mocked
 providers); OTP via either vendor; Twilio status webhook updates status and rejects a bad signature; templates
 managed from the UI; existing MSG91 templates keep working after the migration.
+**Done (#32):** migration 0105 (templates get `provider`, `provider_template_ref`, `dlt_template_id`; old MSG91 id
+columns folded in and dropped; one template per key/channel/language/vendor). Common `send_template` interface with the
+MSG91 mapping and a new async Twilio adapter (Content templates); vendor chosen from the tenant's channel route; OTP via
+MSG91's OTP service or the tenant's `otp` template (Twilio); signed Twilio status webhook; `GET
+/notification-templates/keys`; Admin → Message Templates screen. Legacy MSG91 template fields still accepted. Closes
+A-05 #15.
+**Follow-ups:** (1) Twilio WhatsApp buttons carry no per-message payload → A-12 reply handling must match Twilio
+replies on the replied-to message id. (2) `dlt_template_id` stored for reference only. (3) Staff credential SMS still
+uses the synchronous Twilio client (`core/sms.py`). (4) Verify the Twilio request format against a real test account
+(runbook, next to the MSG91 check). (5) Rehearse 0105 on staging data (moves template ids).
 
 ### [ ] A-12 Doctor disruption handling — week 4 — depends A-10
 **Scope:**
