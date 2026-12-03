@@ -261,7 +261,8 @@ async def create_prescription(
 
         reject_duplicate_test_ids([item.test_id for item in payload.lab_tests])
         snapshotted_tests = [
-            await snapshot_lab_test(session, item.test_id, notes=item.notes)
+            await snapshot_lab_test(session, item.test_id, notes=item.notes,
+                                    rate_plan_id=visit.rate_plan_id, facility_id=visit.facility_id)
             for item in payload.lab_tests
         ]
         existing_order = (await session.execute(

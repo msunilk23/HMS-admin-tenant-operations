@@ -6,6 +6,7 @@ Check-in flow:
              → broadcasts queue:update → marks appointment checked_in
 """
 import uuid
+from decimal import Decimal
 import asyncio
 from datetime import date, datetime, time, timedelta, timezone
 from typing import List, Optional
@@ -38,6 +39,7 @@ from app.schemas.appointment import (
     SlotInfo,
 )
 from app.core.razorpay_service import create_razorpay_order
+from app.services import tariff
 from app.services.token_allocation import TokenAllocationConflict, allocate_and_create_token
 from app.services.visit_workflow import VisitTransitionSource, VisitWorkflowService
 from app.services.appointment_notifications import notify_appointment
@@ -586,8 +588,13 @@ async def checkin_appointment(
     department_id = doctor.department_id if doctor else None
 
     # Determine whether consultation fee applies
-    consultation_fee = float(doctor.consultation_fee) if doctor and doctor.consultation_fee else 0.0
-    needs_payment = consultation_fee > 0 and not body.waive_fee
+    # A-13: priced under the patient's rate plan (else the default plan) at this facility, from the tariff.
+    visit_rate_plan_id = await tariff.visit_plan_id(session, patient.rate_plan_id if patient else None)
+    fee = (await tariff.consultation_fee(session, doctor, rate_plan_id=visit_rate_plan_id, facility_id=facility_id,
+                                         on=await tariff.tenant_today(session))
+           if doctor else Decimal("0"))
+    consultation_fee = float(fee)  # invoice JSON line items stay float until A-14
+    needs_payment = fee > 0 and not body.waive_fee
 
     # Create Visit in the canonical OPD lifecycle; billing remains a separate downstream concern.
     visit = Visit(
@@ -598,6 +605,7 @@ async def checkin_appointment(
         doctor_id=appt.doctor_id,
         appointment_id=appt_id,
         department_id=department_id,
+        rate_plan_id=visit_rate_plan_id,
         status=VisitStatus.REGISTERED.value,
     )
     session.add(visit)

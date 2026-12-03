@@ -285,10 +285,11 @@ async def _provision_pre_remediation_queue_tokens(engine, schema: str):
     from app.models.tenant.department import Department
     from app.models.tenant.doctor import Doctor
     from app.models.tenant.patient import Patient
+    from app.models.tenant.tariff import RatePlan  # A-13
     from app.models.tenant.queue_token import QueueToken
     from app.models.tenant.visit import Visit
 
-    tables = [Facility.__table__, Department.__table__, Doctor.__table__, DoctorScheduleException.__table__, ScheduleDisruption.__table__, Appointment.__table__, Patient.__table__, Visit.__table__, QueueToken.__table__]
+    tables = [Facility.__table__, Department.__table__, Doctor.__table__, DoctorScheduleException.__table__, ScheduleDisruption.__table__, Appointment.__table__, RatePlan.__table__, Patient.__table__, Visit.__table__, QueueToken.__table__]
     async with engine.begin() as conn:
         await conn.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
         await conn.execute(text(f'CREATE SCHEMA "{schema}"'))

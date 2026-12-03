@@ -10,6 +10,7 @@ Daily sequence resets at midnight.
 """
 import asyncio
 import uuid
+from decimal import Decimal
 from datetime import date, datetime, timezone
 from typing import List, Optional
 
@@ -38,6 +39,7 @@ from app.services.outbox import EventType, appointment_payload, emit_event
 from app.services.token_allocation import TokenAllocationConflict, allocate_and_create_token
 from app.services.walkin_booking import WalkInError, WalkInRefused, book_walkin
 from app.services.visit_workflow import VisitTransitionSource, VisitWorkflowService
+from app.services import tariff
 from app.websocket.manager import ws_manager
 
 router = APIRouter(dependencies=[Depends(require_feature("opd_queue"))])
@@ -165,8 +167,6 @@ async def issue_token(
 
     # --- Determine consultation fee and whether to request upfront payment ---
     doctor = await session.get(Doctor, payload.doctor_id) if payload.doctor_id else None
-    consultation_fee = float(doctor.consultation_fee) if doctor and doctor.consultation_fee else 0.0
-    needs_payment = consultation_fee > 0 and not payload.waive_fee
 
     # visits.facility_id is NOT NULL since 0092: the walk-in session's facility, else the default one.
     if walkin is not None:
@@ -177,10 +177,19 @@ async def issue_token(
         facility = await default_facility(session)
         visit_facility_id = facility.id if facility else None
 
+    # A-13: the visit is priced under the patient's rate plan (else the default plan); the fee comes from the tariff.
+    visit_rate_plan_id = await tariff.visit_plan_id(session, patient.rate_plan_id)
+    fee = (await tariff.consultation_fee(session, doctor, rate_plan_id=visit_rate_plan_id,
+                                         facility_id=visit_facility_id, on=await tariff.tenant_today(session))
+           if doctor else Decimal("0"))
+    consultation_fee = float(fee)  # invoice JSON line items stay float until A-14
+    needs_payment = fee > 0 and not payload.waive_fee
+
     # Canonical OPD lifecycle — not billing state.
     visit = Visit(
         id=uuid.uuid4(),
         facility_id=visit_facility_id,
+        rate_plan_id=visit_rate_plan_id,
         patient_id=payload.patient_id,
         uhid=patient.uhid,
         doctor_id=payload.doctor_id,

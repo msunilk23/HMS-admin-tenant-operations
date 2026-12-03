@@ -76,6 +76,7 @@ async def _provision_schema(engine, schema: str):
     from app.models.tenant.medicine_master import MedicineMaster
     from app.models.tenant.medicine_product import MedicineProduct
     from app.models.tenant.patient import Patient
+    from app.models.tenant.tariff import RatePlan  # A-13
     from app.models.tenant.pharmacy_dispense import PharmacyDispense
     from app.models.tenant.pharmacy_location import PharmacyLocation
     from app.models.tenant.pharmacy_queue import PharmacyQueue
@@ -87,7 +88,7 @@ async def _provision_schema(engine, schema: str):
         Facility.__table__,  # A-06: schedules/appointments reference facilities
         Department.__table__, Doctor.__table__, DoctorScheduleException.__table__, ScheduleDisruption.__table__,  # A-12: appointments.disruption_id
         Appointment.__table__,
-        Patient.__table__, Visit.__table__, Consultation.__table__, MedicineMaster.__table__,
+        RatePlan.__table__, Patient.__table__, Visit.__table__, Consultation.__table__, MedicineMaster.__table__,
         GenericMedicine.__table__, DosageForm.__table__, Route.__table__, Manufacturer.__table__, MedicineProduct.__table__, LabOrder.__table__, Invoice.__table__,
         Prescription.__table__, PrescriptionItem.__table__,
         PharmacyLocation.__table__, PharmacyQueue.__table__, PharmacyDispense.__table__,

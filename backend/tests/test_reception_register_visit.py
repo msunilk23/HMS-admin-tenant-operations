@@ -34,6 +34,7 @@ from app.models.tenant.doctor_schedule import DoctorSchedule
 from app.models.tenant.doctor_schedule_exception import DoctorScheduleException
 from app.models.tenant.invoice import Invoice
 from app.models.tenant.patient import Patient
+from app.models.tenant.tariff import RatePlan, Service, ServicePrice  # A-13
 from app.models.tenant.queue_token import QueueToken
 from app.models.tenant.token_counter import TokenCounter
 from app.models.tenant.visit import Visit, VisitStatus
@@ -46,7 +47,7 @@ _FACILITY_ID = uuid.uuid4()
 
 _TABLES = [
     OutboxEvent.__table__,  # A-03: emit_event() writes here in the same transaction
-    Patient.__table__,
+    RatePlan.__table__, Service.__table__, ServicePrice.__table__, Patient.__table__,
     Doctor.__table__,
     Facility.__table__,  # A-06: schedules/appointments reference facilities
     Appointment.__table__,

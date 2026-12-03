@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.dependencies import get_current_user, require_role
 from app.db.engine import get_session, tenant_schema_var
+from app.services import tariff
 from app.services.notifications import TemplateKey, hospital_context, send_notification
 from app.services.audit_service import record_audit
 from app.models.tenant.consultation import Consultation
@@ -124,6 +125,7 @@ async def register_patient(
         )
 
     data = payload.model_dump(exclude={"override_duplicate"})
+    await tariff.require_assignable_plan(session, payload.rate_plan_id)  # A-13
 
     patient = None
     last_error: Optional[IntegrityError] = None
@@ -226,6 +228,8 @@ async def update_patient(
     if not patient or not patient.is_active:
         raise HTTPException(status_code=404, detail="Patient not found")
     update_data = payload.model_dump(exclude_unset=True)
+    if update_data.get("rate_plan_id") is not None and update_data["rate_plan_id"] != patient.rate_plan_id:
+        await tariff.require_assignable_plan(session, update_data["rate_plan_id"])  # A-13
 
     def _serialize(value):
         return value.isoformat() if hasattr(value, "isoformat") else value

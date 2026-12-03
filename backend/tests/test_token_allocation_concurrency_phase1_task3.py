@@ -71,6 +71,7 @@ async def pg(monkeypatch_module):
     from app.models.tenant.department import Department
     from app.models.tenant.doctor import Doctor
     from app.models.tenant.patient import Patient
+    from app.models.tenant.tariff import RatePlan  # A-13
     from app.models.tenant.queue_token import QueueToken
     from app.models.tenant.token_counter import TokenCounter
     from app.models.tenant.visit import Visit
@@ -84,7 +85,7 @@ async def pg(monkeypatch_module):
             Facility.__table__,  # A-06: schedules/appointments reference facilities
             Department.__table__, Doctor.__table__, DoctorScheduleException.__table__, ScheduleDisruption.__table__,  # A-12: appointments.disruption_id
             Appointment.__table__,
-            Patient.__table__, Visit.__table__, QueueToken.__table__,
+            RatePlan.__table__, Patient.__table__, Visit.__table__, QueueToken.__table__,
             TokenCounter.__table__, AuditLog.__table__,
         ]
         await conn.run_sync(lambda sync_conn: Base.metadata.create_all(sync_conn, tables=tables, checkfirst=False))
