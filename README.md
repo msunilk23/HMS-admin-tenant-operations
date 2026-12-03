@@ -109,8 +109,8 @@ npm run e2e
 ```
 
 The fixture is created by `backend/tests/e2e_seed_task7.py` and cleaned up by
-Playwright global teardown. The focused CI workflow is
-.github/workflows/task7-e2e.yml.
+Playwright global teardown. CI (`.github/workflows/ci.yml`) runs this suite with the
+backend and frontend checks on every pull request and push to `main`.
 ```
 
 ---

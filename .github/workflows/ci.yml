@@ -1,11 +1,11 @@
-name: Phase 1 stabilization gate
+name: CI
 
 on:
   workflow_dispatch:
   pull_request:
-    branches: [phase1-stabilization]
+    branches: [main]
   push:
-    branches: [phase1-stabilization, phase1-final-release-fixes]
+    branches: [main]
 
 jobs:
   stabilization:
@@ -55,32 +55,26 @@ jobs:
       - name: Install backend dependencies
         working-directory: backend
         run: pip install -r requirements.txt
-      - name: Upgrade database to reversible boundary
+      - name: Upgrade fresh database to head
         working-directory: backend
-        run: alembic upgrade 0088
-      - name: Verify sole migration graph head
+        run: alembic upgrade head
+      - name: Verify exactly one migration head
         working-directory: backend
-        run: test "$(alembic heads | grep -c '(head)')" -eq 1
-      - name: Verify reversible migration boundary and forward-only 0089 policy
+        run: ../scripts/ci/check-single-alembic-head.sh
+      - name: Verify the newest migration downgrades and re-applies
         working-directory: backend
         shell: bash
         run: |
           set -euo pipefail
-          # 0088 is the last automatically reversible Pharmacy (P25-P34) migration.
-          # 0089 (Super Admin/tenant decoupling) is an intentionally forward-only
-          # policy migration: its downgrade() deliberately raises once any user
-          # row has tenant_id/tenant_name = NULL, which is guaranteed immediately
-          # after upgrade (it nulls those columns for role='super_admin'). Do not
-          # attempt an automated downgrade from 0089 to 0088 — it is designed to
-          # fail. See docs/RELEASE_A_FINAL_READINESS_AND_OPD_UAT.md for the
-          # controlled manual rollback runbook.
-          alembic upgrade 0088
-          alembic downgrade 0087
-          alembic upgrade 0088
-          alembic upgrade 0089
-          test "$(alembic heads | grep -c '(head)')" -eq 1
-          # Forward-only contract: 0089 must leave every Super Admin user
-          # tenant-independent (tenant_id and tenant_name both NULL).
+          # Round trip of the latest migration only. Older migrations that are deliberately forward-only
+          # (see docs/RELEASE_A_FINAL_READINESS_AND_OPD_UAT.md) are never downgraded here.
+          alembic downgrade -1
+          alembic upgrade head
+      - name: Verify Super Admin users are tenant-independent at head
+        working-directory: backend
+        shell: bash
+        run: |
+          set -euo pipefail
           python - <<'PY'
           import asyncio, os
           from sqlalchemy import text
@@ -98,12 +92,11 @@ jobs:
                       "SELECT count(*) FROM public.users "
                       "WHERE role = 'super_admin' AND (tenant_id IS NOT NULL OR tenant_name IS NOT NULL)"
                   ))).scalar_one()
-                  assert misbound_super_admins == 0, "0089 must leave every Super Admin tenant-independent"
+                  assert misbound_super_admins == 0, "every Super Admin must be tenant-independent"
               await engine.dispose()
 
           asyncio.run(main())
           PY
-          alembic upgrade head
       - name: Verify all configured schemas are at the sole head
         working-directory: backend
         run: |

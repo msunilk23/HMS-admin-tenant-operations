@@ -23,9 +23,8 @@ Deployment model: standalone (systemd services behind nginx, native PostgreSQL a
       so rotating it signs everyone out), `DATABASE_URL`, `REDIS_URL`, `PUBLIC_BASE_URL` (the public https origin,
       used in patient document links — without it, prescription links cannot be sent).
 - [ ] **Frontend** built with `npm ci && npm run build` (green since A-10b) and served by nginx.
-- [ ] **CI.** `.github/workflows/task7-e2e.yml` only runs on manual dispatch and its last runs failed (Nov 29).
-      Make it green and run it on pull requests before the pilot, so build/type errors are caught (A-10b found
-      `npm run build` had been failing on main).
+- [ ] **CI.** `.github/workflows/ci.yml` runs on every pull request and push to `main` (A-37). Confirm the latest
+      run on `main` is green and that "require CI" is set on `main` in GitHub branch protection.
 
 ## 2. Database and migrations
 
