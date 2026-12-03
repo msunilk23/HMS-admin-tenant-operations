@@ -21,6 +21,7 @@ class PatientCreate(BaseModel):
     emergency_contact_name: Optional[str] = None
     emergency_contact_phone: Optional[str] = None
     emergency_contact_relation: Optional[str] = None
+    rate_plan_id: Optional[uuid.UUID] = None  # A-13: tariff plan (None = general/default plan)
     # Set true to proceed after a duplicate warning has been shown to the user.
     override_duplicate: bool = False
 
@@ -43,6 +44,7 @@ class PatientRead(BaseModel):
     emergency_contact_name: Optional[str] = None
     emergency_contact_phone: Optional[str] = None
     emergency_contact_relation: Optional[str] = None
+    rate_plan_id: Optional[uuid.UUID] = None  # A-13: tariff plan (None = general/default plan)
     is_active: bool
 
     model_config = {"from_attributes": True}
@@ -64,6 +66,7 @@ class PatientUpdate(BaseModel):
     emergency_contact_name: Optional[str] = None
     emergency_contact_phone: Optional[str] = None
     emergency_contact_relation: Optional[str] = None
+    rate_plan_id: Optional[uuid.UUID] = None  # A-13: tariff plan (None = general/default plan)
 
 
 class PatientDuplicateCandidate(BaseModel):

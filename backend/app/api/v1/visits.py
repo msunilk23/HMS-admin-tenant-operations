@@ -24,6 +24,7 @@ from app.models.tenant.queue_token import QueueToken
 from app.models.tenant.visit import Visit, VisitStatus
 from app.schemas.visit import VisitCreate, VisitDispatch, VisitRead, VisitStatusUpdate
 from app.schemas.tat import VisitTATRead
+from app.services import tariff
 from app.services.tat import build_visit_tat
 from app.services.visit_workflow import VisitTransitionSource, VisitWorkflowService
 from app.services.patient_routing import present_step
@@ -68,6 +69,15 @@ async def _complete_queue_token(visit: Visit, session: AsyncSession) -> None:
         token.completed_at = datetime.now(timezone.utc)
 
 
+async def _prefill_fee(session: AsyncSession, visit: Visit, doctor: Doctor | None) -> float | None:
+    """Consultation fee shown on the billing page: the tariff price for this visit's plan and facility (A-13)."""
+    if doctor is None:
+        return None
+    fee = await tariff.consultation_fee(session, doctor, rate_plan_id=visit.rate_plan_id,
+                                        facility_id=visit.facility_id, on=await tariff.tenant_today(session))
+    return float(fee)
+
+
 @router.post("", response_model=VisitRead, status_code=status.HTTP_201_CREATED)
 async def create_visit(
     payload: VisitCreate,
@@ -76,9 +86,11 @@ async def create_visit(
     facility_id: uuid.UUID = Depends(get_facility_id),
 ):
     now = datetime.now(timezone.utc)
+    registering = await session.get(Patient, payload.patient_id)
     visit = Visit(
         id=uuid.uuid4(),
         facility_id=facility_id,
+        rate_plan_id=await tariff.visit_plan_id(session, registering.rate_plan_id if registering else None),
         patient_id=payload.patient_id,
         doctor_id=payload.doctor_id,
         appointment_id=payload.appointment_id,
@@ -99,7 +111,7 @@ async def create_visit(
     result.patient_name = f"{patient.first_name} {patient.last_name}" if patient else None
     result.doctor_name = doctor.full_name if doctor else None
     result.department_name = dept.name if dept else None
-    result.doctor_consultation_fee = float(doctor.consultation_fee) if doctor else None
+    result.doctor_consultation_fee = await _prefill_fee(session, visit, doctor)
     return result
 
 
@@ -208,7 +220,7 @@ async def list_visits(
         item.doctor_name = doctor.full_name if doctor else None
         item.department_name = dept.name if dept else None
         item.has_lab_order = v.id in lab_visit_ids
-        item.doctor_consultation_fee = float(doctor.consultation_fee) if doctor else None
+        item.doctor_consultation_fee = await _prefill_fee(session, v, doctor)
         qt = token_by_visit.get(v.id) or token_by_patient.get(v.patient_id)
         item.priority = qt.priority if qt else "normal"
         item.token_no = qt.token_no if qt else None
@@ -237,7 +249,7 @@ async def get_visit(
     result.patient_name = f"{patient.first_name} {patient.last_name}" if patient else None
     result.doctor_name = doctor.full_name if doctor else None
     result.department_name = dept.name if dept else None
-    result.doctor_consultation_fee = float(doctor.consultation_fee) if doctor else None
+    result.doctor_consultation_fee = await _prefill_fee(session, visit, doctor)
     return result
 
 
@@ -317,7 +329,7 @@ async def transition_visit_status(
     result.patient_name = f"{patient.first_name} {patient.last_name}" if patient else None
     result.doctor_name = doctor.full_name if doctor else None
     result.department_name = dept.name if dept else None
-    result.doctor_consultation_fee = float(doctor.consultation_fee) if doctor else None
+    result.doctor_consultation_fee = await _prefill_fee(session, visit, doctor)
     return result
 
 
@@ -383,5 +395,5 @@ async def dispatch_visit(
     result.patient_name = f"{patient.first_name} {patient.last_name}" if patient else None
     result.doctor_name = doctor.full_name if doctor else None
     result.department_name = dept.name if dept else None
-    result.doctor_consultation_fee = float(doctor.consultation_fee) if doctor else None
+    result.doctor_consultation_fee = await _prefill_fee(session, visit, doctor)
     return result

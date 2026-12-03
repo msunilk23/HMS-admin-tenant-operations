@@ -11,6 +11,7 @@ from app.api.v1.departments import router as departments_router
 from app.api.v1.integrations import router as integrations_router, webhook_router as integrations_webhook_router
 from app.api.v1.doctors import router as doctors_router
 from app.api.v1.facilities import router as facilities_router
+from app.api.v1.tariff import router as tariff_router
 from app.api.v1.doctor_schedules import router as doctor_schedules_router
 from app.api.v1.disruptions import router as disruptions_router
 from app.api.v1.lab import router as lab_router
@@ -67,6 +68,7 @@ api_router.include_router(clinical_alerts_router, prefix="/clinical-alerts", tag
 api_router.include_router(prescriptions_router, prefix="/prescriptions", tags=["prescriptions"], **_tenant_guard)
 api_router.include_router(notification_templates_router, prefix="/notification-templates", tags=["notifications"], **_tenant_guard)
 api_router.include_router(facilities_router, prefix="/facilities", tags=["facilities"], **_tenant_guard)
+api_router.include_router(tariff_router, prefix="/tariff", tags=["tariff"], **_tenant_guard)
 api_router.include_router(billing_router, prefix="/billing", tags=["billing"], **_tenant_guard)
 api_router.include_router(billing_webhook_router, prefix="/billing", tags=["billing"])  # no guard — Razorpay webhook
 api_router.include_router(feedback_router, prefix="/feedback", tags=["feedback"], **_tenant_guard)

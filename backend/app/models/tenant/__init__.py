@@ -52,6 +52,7 @@ from app.models.tenant.kiosk_device import KioskDevice
 from app.models.tenant.outbox_event import OutboxEvent
 from app.models.tenant.notification import Notification, NotificationTemplate
 from app.models.tenant.facility import Facility
+from app.models.tenant.tariff import RatePlan, Service, ServicePrice
 from app.models.tenant.client_auth import FieldStaffDevice, PatientOtpChallenge, PatientSession
 
 __all__ = [
@@ -143,4 +144,7 @@ __all__ = [
     "Notification",
     "NotificationTemplate",
     "Facility",
+    "RatePlan",
+    "Service",
+    "ServicePrice",
 ]

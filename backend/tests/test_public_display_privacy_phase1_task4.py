@@ -40,6 +40,7 @@ from app.models.tenant.doctor import Doctor
 from app.models.tenant.facility import Facility
 from app.models.tenant.invoice import Invoice
 from app.models.tenant.patient import Patient
+from app.models.tenant.tariff import RatePlan  # A-13
 from app.models.tenant.queue_token import QueueToken
 from app.models.tenant.token_counter import TokenCounter
 from app.models.tenant.visit import Visit
@@ -48,7 +49,7 @@ from app.schemas.queue import QueueTokenCreate
 CURRENT_USER = {"sub": str(uuid.uuid4()), "tenant_schema": "test_tenant", "role": "receptionist"}
 
 _TABLES = [
-    Patient.__table__, Department.__table__, Doctor.__table__,
+    RatePlan.__table__, Patient.__table__, Department.__table__, Doctor.__table__,
     Visit.__table__, QueueToken.__table__, TokenCounter.__table__,
     Invoice.__table__, AuditLog.__table__,
     Facility.__table__,  # A-09: the visit takes the default facility

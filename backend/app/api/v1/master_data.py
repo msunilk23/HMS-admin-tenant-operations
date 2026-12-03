@@ -48,6 +48,8 @@ from app.schemas.master_data import (
     RouteRead,
     RouteUpdate,
 )
+from app.services import tariff
+from app.services.appointment_status import actor_id
 from app.services.audit_service import record_audit
 
 router = APIRouter(dependencies=[Depends(require_permission("PHARMACY_MASTER_VIEW"))])
@@ -1050,6 +1052,7 @@ async def create_lab_test(
     )
     session.add(item)
     await session.flush()
+    await tariff.sync_lab_test_price(session, item, created_by=actor_id(current_user))  # A-13
     record_audit(
         session,
         current_user=current_user,
@@ -1079,6 +1082,8 @@ async def update_lab_test(
         if isinstance(value, str):
             value = value.strip() or None
         setattr(item, field, value)
+    # A-13: a price change starts a new general-plan price from today (tenant time).
+    await tariff.sync_lab_test_price(session, item, created_by=actor_id(current_user))
     record_audit(
         session,
         current_user=current_user,
@@ -1104,6 +1109,7 @@ async def deactivate_lab_test(
         raise HTTPException(status_code=404, detail="Lab test not found")
     if item.is_active:
         item.is_active = False
+        await tariff.sync_lab_test_price(session, item, created_by=actor_id(current_user))  # A-13
         record_audit(
             session,
             current_user=current_user,
@@ -1154,6 +1160,8 @@ async def import_lab_tests(
                 reference_range=item.reference_range,
             )
             session.add(existing)
+        await session.flush()
+        await tariff.sync_lab_test_price(session, existing, created_by=actor_id(current_user))  # A-13
         result.append(existing)
     await session.commit()
     return result
