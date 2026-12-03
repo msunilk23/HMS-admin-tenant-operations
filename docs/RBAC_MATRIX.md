@@ -18,6 +18,63 @@ Backend dependencies are authoritative. Frontend route and navigation guards are
 | User/role management | No | No | No | No | No | No | Manage tenant staff | Manage platform users/tenants |
 | Audit records | No direct access | No direct access | No direct access | No direct access | No direct access | No direct access | Tenant administration scope | Platform scope |
 
+## Roles
+
+Every role a user account can hold. `backend/tests/test_repo_hygiene_a41.py` fails if a role in the code is missing here.
+
+| Role id | Who | How the account is created |
+| --- | --- | --- |
+| `receptionist` | Receptionist | Staff Users (hospital admin) |
+| `nurse` | Nurse | Staff Users |
+| `doctor` | Doctor | `/api/v1/doctors/onboard` |
+| `pharmacist` | Pharmacist | Staff Users |
+| `lab_technician` | Lab technician | Staff Users |
+| `billing_officer` | Billing officer | Staff Users |
+| `hospital_admin` | Hospital admin | Staff Users or tenant provisioning |
+| `store_manager` | Store manager | Staff Users |
+| `operations_manager` | Operations manager | Staff Users |
+| `field_staff` | Home-visit field staff | Staff Users |
+| `auditor` | Pharmacy auditor | No creation path yet; permissions only |
+| `super_admin` | Platform administrator | Platform only; not tied to a tenant |
+
+The capability table above covers the clinical and front-office roles. The other roles are described below.
+
+### Operations manager (`operations_manager`)
+
+Monitors operations. Sees no clinical content (prescriptions, results, consultation notes) and no billing or
+revenue figures; purchase-order and stock values stay visible. `test_operations_manager_role.py` pins the
+exact endpoint allow-list.
+
+| Capability | Access |
+| --- | --- |
+| Dashboard | Operational counts only; no revenue or invoice figures |
+| Patients, appointments, visits, queue, routing steps, feedback | Read |
+| Departments, doctors, facilities, staff users, nurse departments | Read |
+| Doctor schedules, exceptions and availability | Manage |
+| Doctor schedule disruptions (preview, apply, undo, move appointments) | Manage |
+| Nurse roster | Manage, including audit history |
+| Indents (requisitions) | Create, approve and edit |
+| Pharmacy stock and purchasing | View only: inventory, stock ledger, quarantine, recalls, transfers, counts, purchase orders, goods receipts, suppliers, medicine master (migration `0107`) |
+| Pharmacy dispensing, pharmacy dashboard/reports, retail, billing/payment | No |
+| Lab results, prescriptions, consultations | No |
+| Tenant features, user/role management | No |
+
+### Store manager (`store_manager`)
+
+Runs pharmacy stores and procurement through Pharmacy permissions: purchase orders, goods receipts, suppliers,
+inventory, stock ledger, transfers, quarantine, recalls, physical counts, alerts, dashboard and reports. Manages
+indents (requisitions). No clinical, dispensing or billing access.
+
+### Field staff (`field_staff`)
+
+Signs in only on `/api/field/v1` with a field token. Field tokens are refused on `/api/v1` staff endpoints, and
+staff login rejects the role.
+
+### Auditor (`auditor`)
+
+Read-only Pharmacy oversight through permissions: dashboard, reports and export, audit trail, alerts and
+inventory counts. Hospital admins cannot create the role through Staff Users today.
+
 ## Enforcement rules
 
 - Every tenant route is protected by tenant context and role dependencies.

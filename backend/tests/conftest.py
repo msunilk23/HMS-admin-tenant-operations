@@ -25,6 +25,11 @@ os.environ.setdefault("SECRET_KEY", "test-secret-key-for-testing-only")
 os.environ.setdefault("ENVIRONMENT", "test")
 os.environ.setdefault("DEBUG", "False")
 os.environ.setdefault("REDIS_URL", "redis://localhost:6379")
+# A-41: the app refuses to start without an integration master key, so the suite supplies a fixed,
+# test-only key unless the environment exports one (a key file or key). This also keeps the tests
+# from picking up a developer's real key from backend/.env.
+if not (os.environ.get("INTEGRATION_MASTER_KEY") or os.environ.get("INTEGRATION_MASTER_KEY_FILE")):
+    os.environ["INTEGRATION_MASTER_KEY"] = "hms-test-suite-integration-master-key-not-a-secret"
 
 # Now safe to import app config
 from app.core.config import settings
