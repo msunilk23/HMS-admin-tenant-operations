@@ -25,7 +25,7 @@ from app.models.tenant.generic_medicine import GenericMedicine
 from app.models.tenant.medicine_product import MedicineProduct
 from app.models.tenant.purchase_order import PurchaseOrder
 from app.models.tenant.supplier import Supplier
-from app.schemas.purchase_order import PurchaseOrderCreate, PurchaseOrderItemCreate, PurchaseOrderUpdate
+from app.schemas.purchase_order import PurchaseOrderCreate, PurchaseOrderItemCreate, PurchaseOrderRead, PurchaseOrderUpdate
 
 
 @compiles(JSONB, "sqlite")
@@ -150,3 +150,35 @@ async def test_po_rejects_inactive_supplier_or_product(po_context):
     with pytest.raises(Exception) as error:
         await create_purchase_order(payload(supplier.id, product.id), session, STORE_MANAGER)
     assert "Supplier is missing or inactive" in str(error.value)
+
+
+def as_response(order) -> PurchaseOrderRead:
+    """Serialize a handler result the way FastAPI does for response_model=PurchaseOrderRead.
+
+    This runs outside SQLAlchemy's async context, so any attribute the handler left expired (for example the
+    server-side ``updated_at`` after an UPDATE) raises MissingGreenlet here, as it did in production (HTTP 500).
+    """
+    return PurchaseOrderRead.model_validate(order)
+
+
+@pytest.mark.asyncio
+async def test_po_transition_and_update_responses_serialize(po_context):
+    """Regression: submit/approve/send/update/cancel saved the change but answered 500 (expired updated_at)."""
+    session, supplier, product = po_context
+    order = await create_purchase_order(payload(supplier.id, product.id), session, STORE_MANAGER)
+    assert as_response(await update_purchase_order(order.id, PurchaseOrderUpdate(notes="Edited"), session, STORE_MANAGER)).notes == "Edited"
+    assert as_response(await submit_purchase_order(order.id, session, STORE_MANAGER)).status == "SUBMITTED"
+    approved = as_response(await approve_purchase_order(order.id, session, ADMIN))
+    assert approved.status == "APPROVED" and approved.approved_at is not None
+    sent = as_response(await send_purchase_order(order.id, session, STORE_MANAGER))
+    assert sent.status == "SENT" and sent.sent_at is not None and sent.updated_at is not None
+    assert len(sent.items) == 1
+    assert as_response(await cancel_purchase_order(order.id, "Supplier withdrew quotation", session, STORE_MANAGER)).status == "CANCELLED"
+
+
+@pytest.mark.asyncio
+async def test_po_reject_response_serializes(po_context):
+    session, supplier, product = po_context
+    order = await create_purchase_order(payload(supplier.id, product.id), session, STORE_MANAGER)
+    await submit_purchase_order(order.id, session, STORE_MANAGER)
+    assert as_response(await reject_purchase_order(order.id, "Prices too high", session, ADMIN)).status == "REJECTED"
