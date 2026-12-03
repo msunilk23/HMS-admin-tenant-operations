@@ -2,6 +2,10 @@
 
 ## Purpose
 
+> **Revision numbers in this document.** Revision numbers in the gap table and status notes record
+> what was verified on 2026-09-01 and are kept as history. For current work, take the expected head from
+> `alembic heads` (it must report exactly one head) and migrate with `alembic upgrade head`.
+
 Use this document as the complete execution contract for the remaining Release A work. Do not rely on prior chat history or invent missing requirements. The target branch is `phase1-stabilization`.
 
 Release A may be declared **READY FOR CONTROLLED HOSPITAL UAT** only after every mandatory technical gate in this document passes. It may be declared **OPD CORE V1 SIGN-OFF READY** only after named Hospital users complete business UAT and all findings are resolved or formally accepted.
@@ -21,7 +25,7 @@ Release A may be declared **READY FOR CONTROLLED HOSPITAL UAT** only after every
 - Pharmacy P30–P34 is complete and accepted.
 - The dedicated Pharmacy dashboard is `/pharmacy/dashboard`; its API is `/api/v1/pharmacy-dashboard`.
 - Nurse Roster and controlled Lab Test Master work has been pushed to `phase1-stabilization`.
-- The expected sole migration head before new work is `0089`; verify rather than assume.
+- Before new work, confirm `alembic heads` reports exactly one head; take the current revision from it rather than from this document.
 - Existing OPD, Pharmacy P30–P34 and general HMS dashboard behavior must not regress.
 
 ## Approved contract decisions (2026-09-01)
@@ -252,7 +256,7 @@ Every Pharmacy sale must have an immutable classification:
 - Support only approved payment statuses and existing payment/webhook protections.
 - Returns and refunds must integrate with accepted P30 behavior and retain the original sale classification.
 - Enforce Pharmacy RBAC, tenant/facility/location isolation, audit history and financial redaction.
-- Add the next migration revision after verified `0089`—normally `0090`, but do not assume if the graph changed.
+- Add the next migration revision after the head that `alembic heads` reports; never assume a number.
 
 Exclusions unless an existing approved specification explicitly requires them:
 

@@ -2,6 +2,10 @@
 
 ## Purpose
 
+> **Revision numbers in this document.** Revision numbers in the evidence and sign-off sections record
+> what was verified on 2026-09-01 and are kept as history. For current work, take the expected head from
+> `alembic heads` (it must report exactly one head) and migrate with `alembic upgrade head`.
+
 This is the controlling execution record for the Release A gate after Pharmacy
 P25-P34 was merged into `phase1-stabilization`. It supplements
 `HMS_OPD_POST_STABILIZATION_AGENT_PLAN.md`; it does not authorize Release B,
@@ -15,7 +19,7 @@ Lab expansion, Kiosk, IP, ER, OT, ICU, deployment, or production changes.
 | Merge commit | `4c226db4840a76a4ce976180b72ea473beb29c54` |
 | Alembic heads | One |
 | P34 accepted head (historical, do not change) | `0088` |
-| Current Release A candidate head | `0089` |
+| Release A candidate head at the 2026-09-01 review (historical) | `0089`; today: the single head from `alembic heads` |
 | Backend accepted baseline | `371 passed` with PostgreSQL available |
 | Frontend unit baseline | `35 passed` |
 | P34 PostgreSQL baseline | `4 passed` |
@@ -62,10 +66,11 @@ revert past `0089` in a disaster-recovery scenario:
 
 - [ ] Fresh dependencies install from declared manifests.
 - [ ] GitHub Actions secrets `CI_POSTGRES_PASSWORD` and `CI_SECRET_KEY` are configured with CI-only values.
-- [ ] Clean database upgrades to sole head `0089`.
-- [ ] Representative existing database upgrades to `0089`.
-- [ ] Reversible boundary `0088 -> 0087 -> 0088` completes, then forward upgrade to `0089` succeeds (no automated downgrade past `0089`).
-- [ ] Every configured schema reports `0089`.
+- [ ] `alembic heads` reports exactly one head.
+- [ ] Clean database reaches that head with `alembic upgrade head`.
+- [ ] Representative existing database reaches that head with `alembic upgrade head`.
+- [ ] The newest migration downgrades one step and re-applies (`alembic downgrade -1`, then `alembic upgrade head`), unless it is documented as forward-only like `0089`.
+- [ ] Every configured schema reports the head revision in its `alembic_version`.
 - [ ] Complete backend suite passes with zero unexpected skips.
 - [ ] TypeScript, ESLint, unit tests, and production build pass.
 - [ ] Docker Compose configuration validates.
@@ -204,7 +209,7 @@ SLA/priority, Pharmacy procurement/inventory/dispensing/billing/returns/stock
 control/reporting, Lab master/order/result/billing linkage, Billing/payment,
 audit, RBAC, feature enforcement, and operational documentation.
 
-The database target is sole Alembic head `0089`. This candidate is for
+The database target is the single Alembic head reported by `alembic heads` (`0089` at the 2026-09-01 review). This candidate is for
 controlled UAT only after the automated release workflow passes. It is not a
 production deployment authorization.
 
