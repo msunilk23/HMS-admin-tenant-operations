@@ -79,12 +79,3 @@ app.mount("/uploads", PublicUploads(directory=str(get_uploads_dir())), name="upl
 @app.get("/health", tags=["health"])
 async def health_check():
     return {"status": "ok", "service": "hospital-opd-api"}
-
-
-@app.get("/api/v1/billing/config", tags=["billing"])
-async def get_billing_config():
-    """Returns billing configuration including Razorpay key (needed by frontend)."""
-    return {
-        "razorpay_key_id": settings.RAZORPAY_KEY_ID,
-        "razorpay_configured": bool(settings.RAZORPAY_KEY_ID),
-    }
