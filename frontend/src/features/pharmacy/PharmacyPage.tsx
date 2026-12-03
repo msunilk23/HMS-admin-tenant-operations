@@ -12,6 +12,12 @@ import PharmacyDispenseModal from './PharmacyDispenseModal'
 import type { PharmacyQueueItem } from '@/types/common'
 import ClinicalAlertBanner from '@/components/shared/ClinicalAlertBanner'
 
+function isToday(timestamp: string): boolean {
+  const d = new Date(timestamp)
+  const now = new Date()
+  return d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate()
+}
+
 export default function PharmacyPage() {
   const qc = useQueryClient()
   const [dispenseItem, setDispenseItem] = useState<PharmacyQueueItem | null>(null)
@@ -41,7 +47,8 @@ export default function PharmacyPage() {
   }, [qc])
 
   const active = items.filter((i: PharmacyQueueItem) => i.status !== 'dispensed' && i.status !== 'cancelled')
-  const dispensed = items.filter((i: PharmacyQueueItem) => i.status === 'dispensed')
+  // The queue API returns every order ever made; only today's dispensed orders belong in "dispensed today".
+  const dispensed = items.filter((i: PharmacyQueueItem) => i.status === 'dispensed' && isToday(i.updated_at))
 
   return (
     <div className="p-6 space-y-6">
@@ -119,7 +126,7 @@ function PharmacyCard({
                 {item.medicines.map((m, i) => (
                   <div key={i} className="flex items-center gap-2 text-sm">
                     <span className="w-1.5 h-1.5 rounded-full bg-gray-400 shrink-0" />
-                    <span className="font-medium text-gray-800">{m.name}</span>
+                    <span className="font-medium text-gray-800">{m.medicine ?? m.name}</span>
                     {m.dose && <span className="text-gray-500">{m.dose}</span>}
                     {m.frequency && <span className="text-gray-400 text-xs">— {m.frequency}</span>}
                     {m.duration && <span className="text-gray-400 text-xs">× {m.duration}</span>}

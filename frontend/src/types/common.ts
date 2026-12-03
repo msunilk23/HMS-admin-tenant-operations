@@ -367,7 +367,8 @@ export interface PharmacyQueueItem {
   notes?: string
   updated_at: string
   patient_name?: string
-  medicines?: { name: string; dose: string; frequency: string; duration: string; route: string }[]
+  /** The prescription's stored medicine list: the drug is under `medicine`; older entries use `name`. */
+  medicines?: { medicine?: string; name?: string; dose: string; frequency: string; duration: string; route: string }[]
   dispense_id?: UUID
 }
 

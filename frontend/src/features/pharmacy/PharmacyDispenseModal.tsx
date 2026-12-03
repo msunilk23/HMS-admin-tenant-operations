@@ -157,8 +157,8 @@ export default function PharmacyDispenseModal({ item, onClose, onDone }: Props) 
               <span>Prescribed medicine</span><span>Clinical quantity</span>
             </div>
             {(item.medicines ?? []).length > 0 ? item.medicines?.map((medicine, index) => (
-              <div key={`${medicine.name}-${index}`} className="grid grid-cols-[1fr_auto] gap-4 border-b border-slate-100 px-4 py-4 last:border-0">
-                <div><p className="font-medium text-slate-900">{medicine.name}</p><p className="mt-1 text-xs text-slate-500">{medicine.dose} · {medicine.route} · {medicine.frequency} · {medicine.duration}</p></div>
+              <div key={`${medicine.medicine ?? medicine.name}-${index}`} className="grid grid-cols-[1fr_auto] gap-4 border-b border-slate-100 px-4 py-4 last:border-0">
+                <div><p className="font-medium text-slate-900">{medicine.medicine ?? medicine.name}</p><p className="mt-1 text-xs text-slate-500">{medicine.dose} · {medicine.route} · {medicine.frequency} · {medicine.duration}</p></div>
                 <span className="self-center font-mono text-sm text-slate-700">From prescription</span>
               </div>
             )) : <p className="px-4 py-8 text-center text-sm text-slate-500">Prescription items will appear after intake validation.</p>}
