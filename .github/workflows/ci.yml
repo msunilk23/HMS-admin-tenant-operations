@@ -194,22 +194,21 @@ jobs:
           fi
       - name: Validate PostgreSQL backup and restore
         env:
-          PGPASSWORD: release_a_ci_only_password
+          PG_CONTAINER: ${{ job.services.postgres.id }}
         run: |
-          # Use the client tools of the same major version as the postgres service image: a newer pg_dump
-          # writes settings (e.g. transaction_timeout) that an older server rejects on restore.
-          sudo apt-get update
-          sudo apt-get install -y postgresql-client-16
-          export PATH="/usr/lib/postgresql/16/bin:$PATH"
-          pg_dump --version
-          pg_dump -h localhost -p 5433 -U hospital_user -d hospital_test -Fc -f release-a.dump
-          createdb -h localhost -p 5433 -U hospital_user release_a_restore
-          pg_restore -h localhost -p 5433 -U hospital_user -d release_a_restore --exit-on-error release-a.dump
-          test "$(psql -h localhost -p 5433 -U hospital_user -d release_a_restore -Atc "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'alembic_version'")" = "1"
-          source_head="$(psql -h localhost -p 5433 -U hospital_user -d hospital_test -Atc "SELECT version_num FROM public.alembic_version")"
-          restored_head="$(psql -h localhost -p 5433 -U hospital_user -d release_a_restore -Atc "SELECT version_num FROM public.alembic_version")"
+          set -euo pipefail
+          # Run pg_dump/pg_restore inside the postgres service container so the client tools always match the
+          # server version (a newer pg_dump writes settings, e.g. transaction_timeout, that an older server rejects).
+          pg() { docker exec -i "$PG_CONTAINER" "$@"; }
+          pg pg_dump -U hospital_user -d hospital_test -Fc > release-a.dump
+          pg createdb -U hospital_user release_a_restore
+          pg pg_restore -U hospital_user -d release_a_restore --exit-on-error < release-a.dump
+          test "$(pg psql -U hospital_user -d release_a_restore -Atc "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'alembic_version'")" = "1"
+          source_head="$(pg psql -U hospital_user -d hospital_test -Atc "SELECT version_num FROM public.alembic_version")"
+          restored_head="$(pg psql -U hospital_user -d release_a_restore -Atc "SELECT version_num FROM public.alembic_version")"
           test "$restored_head" = "$source_head"
-          dropdb -h localhost -p 5433 -U hospital_user release_a_restore
+          pg dropdb -U hospital_user release_a_restore
+          rm -f release-a.dump
       - name: Install Playwright Chromium
         working-directory: frontend
         run: npx playwright install --with-deps chromium
