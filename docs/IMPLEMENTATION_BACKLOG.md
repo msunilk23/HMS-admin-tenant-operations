@@ -6,7 +6,7 @@ Track A = HMS gaps and features (MocDoc replacement). Track B = home service (st
 How to use: ask Claude Code for **one task ID at a time** (see `CLAUDE.md`). Tick the box when the
 pull request is merged. "Gap n" refers to the architecture review findings.
 
-Gates: G1 Fri 11 Dec (A-01..A-08) · G2 Fri 15 Jan (A-09..A-23) · G3 pilot Mon 18 Jan ·
+Gates: G1 Fri 11 Dec (A-01..A-08, A-37) · G2 Fri 15 Jan (A-09..A-23, A-38..A-41) · G3 pilot Mon 18 Jan ·
 G4 cutover Fri 5 Feb (+A-24, A-25) · G5 home service live Fri 26 Feb · G6 Fri 5 Mar (A-26..A-35).
 
 ---
@@ -437,6 +437,95 @@ for the role (results and prescriptions are clinical); it sees lab and pharmacy 
 (4) Goods Receipts shows the list only for the role (receipt detail sits in the receive form).
 (5) Pages that other non-writing roles open (nurse, doctor) still rely on the backend to refuse actions; only the
 operations manager gets the view-only treatment.
+
+## Track A — Review follow-ups (week 2; from the main-branch review of 3 Dec 2026, HEAD 40a3ac2)
+
+Found by running the full suite on main (928 backend tests, 140 frontend tests, all passing) and checking the
+"Git Main Branch Analysis" findings against the code. Most of that document's recommendations are already in
+this backlog (A-13..A-36, B-xx); only the gaps below are new. Do them in order; A-37 first so every later task is
+checked by CI on main.
+
+### [ ] A-37 CI on main — week 2 — before G1
+**Scope:** `.github/workflows/task7-e2e.yml` (rename to `ci.yml`) runs only on `phase1-stabilization` branches,
+so nothing checks main. Trigger on `pull_request` to `main` and `push` to `main` (keep `workflow_dispatch`).
+Replace the hard-coded `alembic upgrade 0088` / `0087 → 0088 → 0089` steps with version-agnostic checks:
+fresh DB `upgrade head`; exactly one head; `downgrade -1` then `upgrade head` round trip. Keep the existing
+backend pytest, frontend type-check/lint/unit/build and Playwright jobs unchanged.
+**Acceptance criteria:** a PR to main runs the workflow and it passes on current main; adding a second Alembic
+head makes it fail; no migration revision numbers appear in the workflow file.
+**Out of scope:** new tests; branch-protection settings (Ops sets "require CI" on main after this merges).
+
+### [ ] A-38 Audit log reliability and trusted client IP — week 2 — depends A-37 — high-risk: tenant middleware
+**Scope:** `app/middleware/audit.py`: (1) a failed audit write is currently logged at DEBUG and lost; log at
+ERROR (no patient data in the message) and count failures so A-40/A-23 monitoring can alert on them;
+(2) the test run shows `coroutine 'AsyncSession.close' was never awaited` on the failure path — fix session
+cleanup; (3) `ip_address` is taken from `X-Forwarded-For` as sent by the client, so it can be forged. Use the
+existing `app/core/rate_limit.client_ip()` instead, which trusts `X-Real-IP` only from the local nginx.
+**Acceptance criteria:** tests: forged `X-Forwarded-For` / `X-Real-IP` from a non-local peer is ignored; `X-Real-IP` from
+the local nginx is recorded; a failing audit write logs at ERROR and increments the counter; no un-awaited
+coroutine warnings from the audit middleware in the suite.
+**Out of scope:** moving audit writes to the outbox; business audit events in `audit_service`.
+
+### [ ] A-39 Payments use the hospital's own Razorpay connection — week 2–3 — depends A-37 — high-risk: payments
+**Scope:** hospitals can store Razorpay credentials (`tenant_provider_connections`, `capability='payment'`), but
+every payment path still uses the global `settings.RAZORPAY_KEY_ID`: `main.py` (`/api/v1/billing/config`,
+which also has no auth dependency), `api/v1/billing.py`, `api/v1/pharmacy.py`, `api/v1/queue.py`,
+`api/v1/appointments.py`. Add one resolver in `tenant_integration_service` that returns the tenant's active
+Razorpay key id/secret for the current environment (LIVE, else TEST); use it in all five places and for order
+creation in `core/razorpay_service`. Move `/billing/config` into the billing router behind staff auth (keep
+the path). Global settings stay only as a fallback when `ALLOW_GLOBAL_RAZORPAY_FALLBACK=true` (default false
+in production), with a WARNING log.
+**Acceptance criteria:** two tenants with different Razorpay keys each get their own key id in config, POS,
+pharmacy and appointment payment responses; webhook verification still uses the tenant-resolved secret;
+unauthenticated `/api/v1/billing/config` → 401; with no tenant connection and fallback off, payment endpoints
+return a clear 409 "payments not configured" instead of calling Razorpay.
+**Out of scope:** different providers per facility or department (A-43).
+
+### [ ] A-40 Health, readiness and production API docs — week 2–3 — depends A-37 — part of A-23 pulled forward
+**Scope:** keep `/health` as liveness. Add `/health/ready`: checks PostgreSQL (`SELECT 1`), Redis (`PING`) and
+the worker (the worker writes a heartbeat key to Redis every loop with a TTL; ready fails if it is missing);
+returns 503 with the failing component names and no secrets. Swagger/ReDoc/OpenAPI are always on: disable them
+when `ENVIRONMENT=production` unless `EXPOSE_API_DOCS=true`. Keep them on in dev, test and E2E (CI uses
+`/api/openapi.json`).
+**Acceptance criteria:** tests for ready-OK, DB down, Redis down, stale worker heartbeat; docs routes 404 in
+production settings and 200 in test settings; `docs/DEPLOYMENT.md` and the nginx/systemd notes point health
+checks at `/health/ready`.
+
+### [ ] A-41 Repo and documentation hygiene — week 2 — no code behaviour change
+**Scope:** move root `test_onboard.py`, `test_pharmacy*.py` into `backend/tests/` if still valid (else delete
+with a note), delete `debug_migration.py`; `docs/DEPLOYMENT.md`, `docs/RELEASE_A_*.md` reference migration
+0089 — replace fixed revision numbers with "alembic heads / upgrade head"; update `docs/RBAC_MATRIX.md` for
+`operations_manager` and current roles, and add a test that every role in the code appears in the matrix;
+make the test suite set a test integration master key itself (today
+`test_worker_a04.py::test_api_lifespan_starts_no_background_loops` fails unless `INTEGRATION_MASTER_KEY` is
+exported).
+**Acceptance criteria:** repo root has no test or debug scripts; full suite passes with only
+`TEST_DATABASE_URL` set; RBAC matrix test passes.
+
+### Additions to existing tasks (from the same review)
+- **A-23:** add (1) an authorization test for the public `/pos/:tenantSchema` and `/display/...` routes: with no
+  or a revoked kiosk credential nothing is received; (2) review the MSG91 webhook rate limit, which fails open
+  when Redis is down — confirm signature checking still blocks forged calls and log when the limit is bypassed.
+- **A-22:** the MocDoc dedup rule (phone + name + DOB) should also be used at registration: today
+  `patients._find_duplicate_candidates` matches only phone or Aadhaar.
+
+## Track A — Review follow-ups, later (after A-16 / A-24)
+
+### [ ] A-42 Presentation window per department — after A-17
+**Scope:** `patient_route_configurations` is per tenant and facility; add optional `destination`
+(PHARMACY|LAB|BILLING) so each department can have its own window; lookup order department+facility →
+facility → tenant → 30 min. Expiry keeps the current "did not present" status (never "refused").
+**Acceptance criteria:** lab and pharmacy steps on the same visit get different deadlines when configured.
+
+### [ ] A-43 Payment provider per facility and department — after A-16, A-39 — high-risk: payments
+Needs acceptance criteria written first (planning step). Direction: payment connections gain optional
+`facility_id` and `department` (OPD, PHARMACY, LAB); resolver from A-39 picks the most specific active
+connection; settlement and shift reports (A-16) split by connection.
+
+### [ ] A-44 Self check-in kiosk and QR check-in — after A-24
+Needs acceptance criteria written first. Direction: reuse kiosk device credentials (A-01, `kiosk_devices`) with
+a new grantable channel; patient checks in by booking QR or OTP (public API, A-24); creates the same check-in as
+reception; prints/shows the token.
 
 ## Track A — Billing (weeks 3–6)
 
