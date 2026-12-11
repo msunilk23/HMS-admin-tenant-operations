@@ -109,8 +109,8 @@ def _pos(state):
     return [p for channel, p in state["broadcasts"] if channel == "pos:payment"]
 
 
-def _walkin(schema, doctor_id, waive_fee=False):
-    payload = QueueTokenCreate(patient_id=_patient(schema), doctor_id=doctor_id, queue_type="registration",
+def _walkin(schema, doctor_id, waive_fee=False, patient_id=None):
+    payload = QueueTokenCreate(patient_id=patient_id or _patient(schema), doctor_id=doctor_id, queue_type="registration",
                                waive_fee=waive_fee)
     return _run(_with_session(schema, lambda s: issue_token(payload, session=s, current_user=_user(schema))))
 
@@ -136,7 +136,12 @@ def test_paid_walkin_creates_draft_invoice_and_stamps_visit_billing_start(tenant
 
 def test_waived_followup_walkin_records_paid_zero_invoice(tenant, gateway):
     schema, _ = tenant
-    token = _walkin(schema, _doctor(schema, 500), waive_fee=True)
+    doctor_id = _doctor(schema, 500)
+    first = _walkin(schema, doctor_id)                               # A-17: a paid visit first, then the free revisit
+    patient_id = _one(schema, "SELECT patient_id FROM visits WHERE id = :v", v=first.visit_id)["patient_id"]
+    gateway["orders"].clear()
+    gateway["broadcasts"].clear()
+    token = _walkin(schema, doctor_id, waive_fee=True, patient_id=patient_id)
     invoice = _one(schema, "SELECT status, total, discount, payment_method FROM invoices WHERE visit_id = :v",
                    v=token.visit_id)
     assert (invoice["status"], invoice["payment_method"]) == ("paid", "follow_up")

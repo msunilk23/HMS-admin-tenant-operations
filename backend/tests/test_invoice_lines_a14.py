@@ -222,8 +222,8 @@ def _patient(schema):
     return patient_id
 
 
-def _walkin(schema, doctor_id, waive_fee=False):
-    patient_id = _patient(schema)
+def _walkin(schema, doctor_id, waive_fee=False, patient_id=None):
+    patient_id = patient_id or _patient(schema)
     payload = QueueTokenCreate(patient_id=patient_id, doctor_id=doctor_id, queue_type="registration",
                                waive_fee=waive_fee)
     token = _run(_with_session(schema, lambda s: issue_token(payload, session=s, current_user=_user(schema, "receptionist"))))
@@ -285,7 +285,9 @@ def test_lab_lines_join_the_same_bill_and_a_paid_bill_reopens_for_the_balance(te
 
 
 def test_waived_follow_up_bill_becomes_payable_when_lab_is_added(tenant):
-    visit_id, patient_id = _walkin(tenant, _doctor(tenant, 500), waive_fee=True)
+    doctor_id = _doctor(tenant, 500)
+    _, patient_id = _walkin(tenant, doctor_id)                       # A-17: a paid visit first, then the free revisit
+    visit_id, _ = _walkin(tenant, doctor_id, waive_fee=True, patient_id=patient_id)
     [bill] = _bills(tenant, visit_id)
     assert (bill["status"], bill["total"], bill["discount"]) == ("paid", D("0.00"), D("500.00"))
     _add_lab(tenant, visit_id, patient_id, [{"test": "CBC", "price": 200}])

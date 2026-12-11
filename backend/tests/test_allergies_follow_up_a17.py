@@ -9,7 +9,8 @@ import pytest
 from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.api.public.v1.documents import load_document_bytes
+from app.models.tenant.document import PATIENT_DOCUMENT_TYPES
+from app.services.document_service import read_document_bytes
 from app.api.v1 import queue as queue_api
 from app.api.v1.patient_clinical import (
     create_allergy, follow_up_eligibility, inactivate_allergy, put_clinical_document_settings, visit_banner,
@@ -22,7 +23,7 @@ from app.models.tenant.prescription import Prescription
 from app.schemas.patient_allergy import AllergyCreate, AllergyInactivate, ClinicalDocumentSettings
 from app.schemas.queue import QueueTokenCreate
 from app.services.prescription_clinical import clinical_sections, patient_copy
-from app.services.prescription_document import ensure_patient_copy_document
+from app.services.prescription_document import ensure_patient_copy_document, prescription_document_storage
 from app.services.tenant_provisioning import run_tenant_migrations_sync
 from tests.test_facilities_a06 import _alembic, _drop, _engine, _exec, _fetch, _register, _run
 from tests.test_walkins_a09 import _with_session
@@ -112,7 +113,8 @@ def test_free_follow_up_applies_within_the_window_only(tenant):
     third, bill = _check_in(tenant, patient_id, doctor_id)
     assert bill["payment_method"] != "follow_up" and third["follow_up_of_visit_id"] is None
 
-    _age_visit(tenant, third["id"], 8)                               # third is now the last paid visit: 8 days ago
+    for visit_row, days in ((first, 10), (second, 9), (third, 8)):  # third, the last paid visit, was 8 days ago
+        _age_visit(tenant, visit_row["id"], days)
     with pytest.raises(HTTPException) as exc:
         _check_in(tenant, patient_id, doctor_id, waive=True)
     assert exc.value.status_code == 422 and "8 days" in exc.value.detail
@@ -187,20 +189,21 @@ def test_migration_copies_listed_allergies_from_vitals_and_is_reversible():
     _run(_register(schema))
     try:
         _alembic(schema, "upgrade", "0111")
-        patient_id, visit_id = uuid.uuid4(), uuid.uuid4()
+        patient_id = uuid.uuid4()
         [fac] = _run(_fetch(schema, "SELECT id FROM facilities WHERE is_default"))
-        _run(_exec(schema, "INSERT INTO patients (id, uhid, first_name, last_name, gender) VALUES"
-                           " (:p, 'M-1', 'Test', 'Mig', 'male')", p=patient_id))
-        _run(_exec(schema, "INSERT INTO visits (id, facility_id, patient_id, uhid, status) VALUES"
-                           " (:v, :f, :p, 'M-1', 'CLOSED')", v=visit_id, f=fac["id"], p=patient_id))
-        for text_value in ("Penicillin, Sulfa; peanuts", "nil",
+        _run(_exec(schema, "INSERT INTO patients (id, uhid, first_name, last_name, gender, phone) VALUES"
+                           " (:p, 'M-1', 'Test', 'Mig', 'male', '9000000018')", p=patient_id))
+        for text_value in ("Penicillin, Sulfa; peanuts", "nil", "penicillin",
                            "patient says she had some kind of reaction to an injection years ago maybe"):
+            visit_id = uuid.uuid4()
+            _run(_exec(schema, "INSERT INTO visits (id, facility_id, patient_id, uhid, status) VALUES"
+                               " (:v, :f, :p, 'M-1', 'CLOSED')", v=visit_id, f=fac["id"], p=patient_id))
             _run(_exec(schema, "INSERT INTO vitals (id, visit_id, uhid, allergies, status, recorded_by_user_id)"
                                " VALUES (:i, :v, 'M-1', :a, 'completed', :u)",
                        i=uuid.uuid4(), v=visit_id, a=text_value, u=uuid.uuid4()))
         _alembic(schema, "upgrade", "head")
         rows = _run(_fetch(schema, "SELECT allergen, allergy_type, source FROM patient_allergies ORDER BY allergen"))
-        assert [r["allergen"] for r in rows] == ["peanuts", "Penicillin", "Sulfa"]
+        assert sorted(r["allergen"].lower() for r in rows) == ["peanuts", "penicillin", "sulfa"]  # one per allergen
         assert {(r["allergy_type"], r["source"]) for r in rows} == {("other", "vitals")}
         _alembic(schema, "downgrade", "0111")
         assert _run(_fetch(schema, "SELECT to_regclass('patient_allergies') AS t")) == [{"t": None}]
@@ -248,7 +251,6 @@ def _clinical_visit(tenant):
 
 def test_prescription_pdf_shows_the_consultation_and_the_patient_copy_can_hide_the_diagnosis(tenant):
     visit, patient_id = _clinical_visit(tenant)
-    schema = tenant[0]
 
     async def build(s):
         from app.models.tenant.visit import Visit
@@ -295,7 +297,8 @@ def test_prescription_pdf_shows_the_consultation_and_the_patient_copy_can_hide_t
         current_user=_user(tenant, "hospital_admin")))
     hidden = _call(tenant, patient_document)
     assert hidden.document_type == "prescription_patient" and hidden.id != shown.id
-    staff_pdf = _run(load_document_bytes(schema, shown.id))
-    patient_pdf = _run(load_document_bytes(schema, hidden.id))   # the public link serves the patient copy
+    staff_pdf = read_document_bytes(prescription_document_storage, shown)
+    patient_pdf = read_document_bytes(prescription_document_storage, hidden)
+    assert hidden.document_type in PATIENT_DOCUMENT_TYPES           # the public link serves the patient copy
     assert "Acute pharyngitis" in _pdf_text(staff_pdf)
     assert patient_pdf and "Acute pharyngitis" not in _pdf_text(patient_pdf) and "CBC" in _pdf_text(patient_pdf)
