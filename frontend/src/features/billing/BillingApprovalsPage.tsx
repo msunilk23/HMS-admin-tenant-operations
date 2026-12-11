@@ -1,0 +1,71 @@
+/**
+ * Billing approvals (A-15): discounts above a user's limit and bill cancellations wait here for an approver.
+ * The server decides who may approve (not the requester; a discount within the approver's own limit; a
+ * cancellation by a hospital admin) and returns the reason when it refuses.
+ */
+import { useState } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { billingService, type BillingApprovalRequest } from '@/services/clinicalService'
+
+function errorText(err: unknown): string {
+  const detail = (err as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail
+  return typeof detail === 'string' ? detail : 'Could not save the decision.'
+}
+
+export default function BillingApprovalsPage() {
+  const qc = useQueryClient()
+  const [notes, setNotes] = useState<Record<string, string>>({})
+  const { data: requests = [], isLoading } = useQuery({
+    queryKey: ['billing', 'approvals'],
+    queryFn: () => billingService.listApprovals('PENDING'),
+  })
+  const decision = useMutation({
+    mutationFn: ({ id, approve }: { id: string; approve: boolean }) =>
+      billingService.decideApproval(id, approve, notes[id] || undefined),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['billing', 'approvals'] }),
+  })
+
+  const describe = (r: BillingApprovalRequest) =>
+    r.kind === 'DISCOUNT' ? `Discount ₹${Number(r.amount ?? 0).toFixed(2)} (${r.percent ?? '–'}% of the bill in total)` : 'Cancel bill'
+
+  return (
+    <div className="p-6 max-w-4xl space-y-4">
+      <h1 className="text-2xl font-semibold text-gray-900">Billing approvals</h1>
+      {decision.isError && (
+        <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+          {errorText(decision.error)}
+        </div>
+      )}
+      {isLoading ? <p className="text-sm text-gray-500">Loading…</p> : requests.length === 0 ? (
+        <p className="text-sm text-gray-500">No requests are waiting.</p>
+      ) : (
+        <ul className="divide-y rounded-xl border border-gray-200 bg-white">
+          {requests.map(r => (
+            <li key={r.id} className="space-y-2 p-4">
+              <div className="flex items-center justify-between">
+                <span className="font-medium text-gray-900">{describe(r)}</span>
+                <span className="text-xs text-gray-500">
+                  {r.requested_role.replace('_', ' ')} · {new Date(r.requested_at).toLocaleString()}
+                </span>
+              </div>
+              <p className="text-sm text-gray-600">Reason: {r.reason}</p>
+              <div className="flex gap-2">
+                <input
+                  aria-label="Decision note"
+                  placeholder="Note (optional)"
+                  value={notes[r.id] ?? ''}
+                  onChange={e => setNotes(n => ({ ...n, [r.id]: e.target.value }))}
+                  className="flex-1 rounded-lg border border-gray-300 px-3 py-1.5 text-sm"
+                />
+                <button onClick={() => decision.mutate({ id: r.id, approve: true })} disabled={decision.isPending}
+                  className="rounded-lg bg-green-600 px-3 py-1.5 text-sm font-medium text-white disabled:opacity-50">Approve</button>
+                <button onClick={() => decision.mutate({ id: r.id, approve: false })} disabled={decision.isPending}
+                  className="rounded-lg border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-700 disabled:opacity-50">Reject</button>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  )
+}

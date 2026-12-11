@@ -102,6 +102,11 @@ class InvoiceRead(BaseModel):
     razorpay_order_id: Optional[str] = None
     razorpay_payment_id: Optional[str] = None
     receipt_number: Optional[str] = None
+    refunded_amount: Decimal = Decimal("0")
+    cancelled_at: Optional[datetime] = None
+    cancel_reason: Optional[str] = None
+    cancelled_by: Optional[uuid.UUID] = None
+    cancel_approved_by: Optional[uuid.UUID] = None
     created_at: datetime
 
     model_config = {"from_attributes": True}
@@ -161,3 +166,94 @@ class VisitStatement(BaseModel):
     paid_amount: Decimal
     balance: Decimal
     gst_summary: List[GstSummaryRow]
+
+
+# ── A-15 ──────────────────────────────────────────────────────────────────────
+
+class DiscountLimitWrite(BaseModel):
+    max_percent: Decimal = Field(ge=0, le=100)
+    max_amount: Decimal = Field(ge=0)
+
+
+class DiscountLimitRead(DiscountLimitWrite):
+    id: uuid.UUID
+    role: str
+    updated_by: Optional[uuid.UUID] = None
+
+    model_config = {"from_attributes": True}
+
+
+class DiscountRequestCreate(BaseModel):
+    amount: Optional[Decimal] = Field(default=None, gt=0)
+    percent: Optional[Decimal] = Field(default=None, gt=0, le=100)
+    reason: str = Field(min_length=3, max_length=1000)
+
+    @model_validator(mode="after")
+    def _one_of(self):
+        if (self.amount is None) == (self.percent is None):
+            raise ValueError("Give either amount or percent")
+        return self
+
+
+class ApprovalDecision(BaseModel):
+    note: Optional[str] = Field(default=None, max_length=1000)
+
+
+class ApprovalRequestRead(BaseModel):
+    id: uuid.UUID
+    invoice_id: uuid.UUID
+    kind: str
+    status: str
+    amount: Optional[Decimal] = None
+    percent: Optional[Decimal] = None
+    reason: str
+    requested_by: uuid.UUID
+    requested_role: str
+    requested_at: datetime
+    decided_by: Optional[uuid.UUID] = None
+    decided_role: Optional[str] = None
+    decided_at: Optional[datetime] = None
+    decision_note: Optional[str] = None
+
+    model_config = {"from_attributes": True}
+
+
+class CreditNoteLineCreate(BaseModel):
+    invoice_line_id: uuid.UUID
+    amount: Decimal = Field(gt=0)
+
+
+class CreditNoteCreate(BaseModel):
+    reason: str = Field(min_length=3, max_length=1000)
+    lines: Optional[List[CreditNoteLineCreate]] = None  # omitted = everything still refundable
+
+
+class CreditNoteLineRead(BaseModel):
+    id: uuid.UUID
+    invoice_line_id: uuid.UUID
+    description: str
+    taxable_value: Decimal
+    cgst: Decimal
+    sgst: Decimal
+    igst: Decimal
+    total: Decimal
+
+    model_config = {"from_attributes": True}
+
+
+class CreditNoteRead(BaseModel):
+    id: uuid.UUID
+    credit_note_number: str
+    invoice_id: uuid.UUID
+    reason: str
+    taxable_value: Decimal
+    cgst: Decimal
+    sgst: Decimal
+    igst: Decimal
+    total: Decimal
+    created_by: Optional[uuid.UUID] = None
+    created_at: Optional[datetime] = None
+    refund_id: Optional[uuid.UUID] = None
+    lines: List[CreditNoteLineRead] = []
+
+    model_config = {"from_attributes": True}

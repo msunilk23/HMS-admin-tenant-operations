@@ -87,6 +87,17 @@ stateDiagram-v2
 
 One live visit bill per visit; after `cancelled`/`refunded` the next charge opens a new one.
 
+A-15: `draft`/`pending` → `cancelled` needs a reason and a hospital admin (directly or by approving a request);
+a `paid` bill moves to `refunded` only through credit notes, once the credited total equals what was paid.
+
+```mermaid
+stateDiagram-v2
+    [*] --> PENDING: discount above limit / cancellation by non-admin
+    [*] --> APPROVED: discount within the requester's limit
+    PENDING --> APPROVED: approver (not the requester)
+    PENDING --> REJECTED: approver
+```
+
 ---
 
 ## Pharmacy fulfillment state

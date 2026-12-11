@@ -51,6 +51,13 @@ class Invoice(Base, TimestampMixin):
     pharmacy_queue_id: Mapped[Optional[uuid.UUID]] = mapped_column(nullable=True)
     pharmacy_dispense_id: Mapped[Optional[uuid.UUID]] = mapped_column(ForeignKey("pharmacy_dispenses.id"), nullable=True, index=True)
     lab_order_id: Mapped[Optional[uuid.UUID]] = mapped_column(ForeignKey("lab_orders.id"), nullable=True, index=True)
+    # A-15: cancellation (with reason and approver) and refunds through credit notes
+    cancelled_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    cancelled_by: Mapped[Optional[uuid.UUID]] = mapped_column(nullable=True)
+    cancel_reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    cancel_approved_by: Mapped[Optional[uuid.UUID]] = mapped_column(nullable=True)
+    refunded_amount: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False, default=Decimal("0"),
+                                                     server_default=text("0"))
 
     @property
     def balance(self) -> Decimal:
@@ -123,7 +130,88 @@ class Refund(Base):
     amount: Mapped[float] = mapped_column(Numeric(10, 2), nullable=False)
     reason: Mapped[str] = mapped_column(Text, nullable=False)
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="completed")
+    credit_note_id: Mapped[Optional[uuid.UUID]] = mapped_column(ForeignKey("credit_notes.id"), nullable=True)
     refunded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class DiscountLimit(Base, TimestampMixin):
+    """A-15: the largest discount a role may give without approval (no row = 0; hospital_admin unlimited)."""
+
+    __tablename__ = "billing_discount_limits"
+    __table_args__ = (
+        CheckConstraint("max_percent >= 0 AND max_percent <= 100", name="ck_discount_limits_percent"),
+        CheckConstraint("max_amount >= 0", name="ck_discount_limits_amount"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    role: Mapped[str] = mapped_column(String(40), nullable=False, unique=True)
+    max_percent: Mapped[Decimal] = mapped_column(Numeric(5, 2), nullable=False, default=Decimal("0"))
+    max_amount: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False, default=Decimal("0"))
+    updated_by: Mapped[Optional[uuid.UUID]] = mapped_column(nullable=True)
+
+
+APPROVAL_KINDS = ("DISCOUNT", "CANCELLATION")
+APPROVAL_STATUSES = ("PENDING", "APPROVED", "REJECTED")
+
+
+class BillingApprovalRequest(Base):
+    """A-15: a discount above the requester's limit, or a bill cancellation, waiting for an approver."""
+
+    __tablename__ = "billing_approval_requests"
+    __table_args__ = (
+        CheckConstraint("kind IN ('DISCOUNT', 'CANCELLATION')", name="ck_billing_approval_kind"),
+        CheckConstraint("status IN ('PENDING', 'APPROVED', 'REJECTED')", name="ck_billing_approval_status"),
+        Index("uq_billing_approval_pending", "invoice_id", "kind", unique=True,
+              postgresql_where=text("status = 'PENDING'"), sqlite_where=text("status = 'PENDING'")),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    invoice_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("invoices.id"), nullable=False, index=True)
+    kind: Mapped[str] = mapped_column(String(20), nullable=False)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, index=True)
+    amount: Mapped[Optional[Decimal]] = mapped_column(Numeric(12, 2), nullable=True)
+    percent: Mapped[Optional[Decimal]] = mapped_column(Numeric(5, 2), nullable=True)
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    requested_by: Mapped[uuid.UUID] = mapped_column(nullable=False)
+    requested_role: Mapped[str] = mapped_column(String(40), nullable=False)
+    requested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    decided_by: Mapped[Optional[uuid.UUID]] = mapped_column(nullable=True)
+    decided_role: Mapped[Optional[str]] = mapped_column(String(40), nullable=True)
+    decided_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    decision_note: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+
+
+class CreditNote(Base):
+    """A-15: a GST credit note against a paid bill; each one is paired with the refund it documents."""
+
+    __tablename__ = "credit_notes"
+    __table_args__ = (CheckConstraint("total > 0", name="ck_credit_notes_total"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    credit_note_number: Mapped[str] = mapped_column(String(30), nullable=False, unique=True)
+    invoice_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("invoices.id"), nullable=False, index=True)
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    taxable_value: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False, default=Decimal("0"))
+    cgst: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False, default=Decimal("0"))
+    sgst: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False, default=Decimal("0"))
+    igst: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False, default=Decimal("0"))
+    total: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    created_by: Mapped[Optional[uuid.UUID]] = mapped_column(nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class CreditNoteLine(Base):
+    __tablename__ = "credit_note_lines"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    credit_note_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("credit_notes.id", ondelete="CASCADE"), nullable=False, index=True)
+    invoice_line_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("invoice_lines.id"), nullable=False, index=True)
+    description: Mapped[str] = mapped_column(String(300), nullable=False)
+    taxable_value: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False, default=Decimal("0"))
+    cgst: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False, default=Decimal("0"))
+    sgst: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False, default=Decimal("0"))
+    igst: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False, default=Decimal("0"))
+    total: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
 
 
 def invoice_status_for_payment(total: float, paid_amount: float) -> str:
