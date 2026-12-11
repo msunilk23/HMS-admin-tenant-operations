@@ -17,6 +17,9 @@ Deployment model: standalone (systemd services behind nginx, native PostgreSQL a
       (`systemctl enable --now hms-worker`). Without the worker **no patient message is sent** (appointment,
       OTP, prescription), patient routes never expire, no-shows are never marked and dead notifications are never
       failed. Exactly one worker per environment is enough; several are safe (jobs take an advisory lock).
+- [ ] **Health checks.** After `systemctl start` of the API and worker, `curl -fsS http://127.0.0.1:8100/health/ready`
+      must return 200. Point uptime monitoring at `/health/ready` (503 names the failing component: `database`,
+      `redis` or `worker`). Leave `EXPOSE_API_DOCS` unset so API docs are off in production.
 - [ ] **Redis** running. OTP send/verify and field-staff login **fail closed** (503) without Redis; the other
       rate limits fail open.
 - [ ] **`.env`** (never commit it): `SECRET_KEY` (long random; patient and field tokens derive their keys from it,

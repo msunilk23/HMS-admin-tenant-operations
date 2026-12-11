@@ -8,6 +8,8 @@ class Settings(BaseSettings):
     APP_NAME: str = "Smart Hospital OPD"
     ENVIRONMENT: str = "development"
     DEBUG: bool = False
+    # Swagger/ReDoc/OpenAPI are disabled when ENVIRONMENT=production unless this is true (A-40).
+    EXPOSE_API_DOCS: bool = False
 
     # Security
     SECRET_KEY: str
