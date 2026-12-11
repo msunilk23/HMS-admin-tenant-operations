@@ -79,7 +79,7 @@ def _pay(tenant, invoice_id, user, method="cash", amount=None):
 
 def test_payments_need_an_open_shift_and_totals_match_the_shift(tenant):
     cashier = _user(tenant)
-    invoice_a, invoice_b = _bill(tenant, 500), _bill(tenant, 300)
+    invoice_a, invoice_b, invoice_c = _bill(tenant, 500), _bill(tenant, 300), _bill(tenant, 400)
     with pytest.raises(HTTPException) as exc:
         _pay(tenant, invoice_a, cashier)
     assert exc.value.status_code == 409
@@ -112,10 +112,10 @@ def test_payments_need_an_open_shift_and_totals_match_the_shift(tenant):
 
     # closed shift: further payments are blocked
     with pytest.raises(HTTPException) as exc:
-        _pay(tenant, invoice_b, cashier)
+        _pay(tenant, invoice_c, cashier)
     assert exc.value.status_code == 409
     with pytest.raises(HTTPException) as exc:  # nurse desk too
-        _call(tenant, lambda s: admit_patient_manually(invoice_b, session=s, current_user=cashier))
+        _call(tenant, lambda s: admit_patient_manually(invoice_c, session=s, current_user=cashier))
     assert exc.value.status_code == 409
 
 
