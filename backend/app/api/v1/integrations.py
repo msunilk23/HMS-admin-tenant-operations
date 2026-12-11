@@ -23,10 +23,10 @@ from app.db.engine import AsyncSessionLocal, get_session, tenant_schema_var
 from app.integrations.providers import public_provider_catalogue
 from app.models.public.tenant_integration import TenantProviderAuditEvent, TenantProviderConnection, TenantProviderCredentialVersion, TenantProviderWebhookRoute
 from app.models.public.user import Tenant
-from app.models.tenant.invoice import Invoice, Payment, invoice_status_for_payment
+from app.models.tenant.invoice import Invoice
+from app.services.invoice_payments import apply_payment
 from app.integrations.twilio import twilio_signature
 from app.services.notification_webhooks import apply_msg91_reports, apply_status_report, apply_twilio_reply
-from app.services.outbox import emit_invoice_paid
 from app.worker.outbox_consumer import quoted_schema
 from app.services.tenant_integration_service import (
     get_msg91_webhook_secret,
@@ -295,8 +295,10 @@ async def razorpay_webhook(integration_endpoint_id: str, request: Request):
                 raise HTTPException(status_code=409, detail="Invoice was already paid by a different payment")
             if payment.get("order_id") and payment["order_id"] != invoice.razorpay_order_id:
                 raise HTTPException(status_code=400, detail="Webhook order does not match invoice")
-            expected_amount = int(Decimal(str(invoice.total)) * 100)
-            if payment.get("amount") != expected_amount:
+            # A-14: a visit bill can gain charges after its order was created, so the payment may be less than
+            # the total; it must be positive and no more than the balance (Razorpay fixes the order amount).
+            amount_paise = payment.get("amount")
+            if not isinstance(amount_paise, int) or amount_paise <= 0 or amount_paise > int(invoice.balance * 100):
                 raise HTTPException(status_code=400, detail="Webhook payment amount does not match invoice")
             if payment.get("currency") != "INR":
                 raise HTTPException(status_code=400, detail="Webhook payment currency does not match invoice")
@@ -306,21 +308,14 @@ async def razorpay_webhook(integration_endpoint_id: str, request: Request):
             notes = (order.get("notes") or payment.get("notes") or {})
             if notes.get("invoice_id") and str(notes["invoice_id"]) != str(invoice.id):
                 raise HTTPException(status_code=400, detail="Webhook invoice identity does not match")
+            recorded = await apply_payment(
+                tenant_session, invoice, amount=Decimal(amount_paise) / 100,
+                payment_method=str(payment.get("method") or "razorpay"), transaction_reference=payment_id,
+                gateway="razorpay",
+            )
+            if recorded is None:
+                return {"status": "idempotent"}
             invoice.razorpay_payment_id = payment_id
-            invoice.payment_method = str(payment.get("method") or "razorpay")
-            invoice.paid_at = datetime.now(timezone.utc)
-            invoice.paid_amount = invoice.total
-            invoice.status = invoice_status_for_payment(float(invoice.total), float(invoice.paid_amount))
-            invoice.receipt_number = invoice.receipt_number or f"RCT-{invoice.paid_at:%Y%m%d}-{str(invoice.id)[:8].upper()}"
-            existing_payment = await tenant_session.scalar(select(Payment).where(Payment.transaction_reference == payment_id))
-            if existing_payment is None:
-                tenant_session.add(Payment(
-                    id=uuid.uuid4(), invoice_id=invoice.id, amount=invoice.total,
-                    payment_method=invoice.payment_method, transaction_reference=payment_id,
-                    gateway="razorpay", paid_at=invoice.paid_at,
-                ))
-            if invoice.status == "paid":
-                emit_invoice_paid(tenant_session, invoice)
             from app.api.v1.billing import _authorize_linked_pharmacy_dispense
             await _authorize_linked_pharmacy_dispense(invoice, tenant_session)
             tenant_session.add(TenantProviderAuditEvent(tenant_id=route.tenant_id, provider="razorpay", capability=connection.capability, environment=connection.environment, event_type="webhook_payment_processed", result="SUCCESS", event_metadata={"order_id": str(order_id), "payment_id": str(payment_id), "event": str(event_data.get("event"))}))

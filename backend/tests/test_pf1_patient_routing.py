@@ -24,7 +24,7 @@ from app.models.tenant.consultation import Consultation
 from app.models.tenant.doctor import Doctor
 from app.models.tenant.document import DocumentVersion, DocumentVersionCounter
 from app.models.tenant.document_request import PrescriptionDocumentRequest
-from app.models.tenant.invoice import Invoice
+from app.models.tenant.invoice import Invoice, InvoiceLine
 from app.models.tenant.lab_order import LabOrder
 from app.models.tenant.patient import Patient
 from app.models.tenant.patient_route import PatientRoute, PatientRouteConfiguration, PatientRouteEvent, PatientRouteStep
@@ -38,7 +38,7 @@ from app.services.patient_routing import expire_steps, present_step, transition_
 _TABLES = [
     OutboxEvent.__table__,  # A-03: emit_event() writes here in the same transaction
     Patient.__table__, Doctor.__table__, Visit.__table__, Consultation.__table__,
-    Prescription.__table__, PrescriptionItem.__table__, LabOrder.__table__, Invoice.__table__,
+    Prescription.__table__, PrescriptionItem.__table__, LabOrder.__table__, Invoice.__table__, InvoiceLine.__table__,
     QueueToken.__table__, PharmacyQueue.__table__, AuditLog.__table__,
     PatientRouteConfiguration.__table__, PatientRoute.__table__, PatientRouteStep.__table__,
     PatientRouteEvent.__table__, PrescriptionDocumentRequest.__table__,

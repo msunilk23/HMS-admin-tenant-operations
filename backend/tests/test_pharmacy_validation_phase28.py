@@ -12,7 +12,7 @@ from sqlalchemy.pool import StaticPool
 
 from app.db.base import Base
 from app.models.tenant.inventory_batch import InventoryBatch
-from app.models.tenant.invoice import Invoice
+from app.models.tenant.invoice import Invoice, InvoiceLine
 from app.models.tenant.pharmacy_dispense import PharmacyDispense, PharmacyDispenseAllocation, PharmacyDispenseItem, PharmacyStockReservation
 from app.models.tenant.pharmacy_location import PharmacyLocation
 from app.models.tenant.pharmacy_queue import PharmacyQueue
@@ -38,7 +38,7 @@ async def validation_session():
                 Patient.__table__, Visit.__table__, Prescription.__table__, PrescriptionItem.__table__,
                 PharmacyQueue.__table__, PharmacyLocation.__table__, PharmacyDispense.__table__,
                 PharmacyDispenseItem.__table__, PharmacyStockReservation.__table__, InventoryBatch.__table__,
-                Invoice.__table__, StockTransaction.__table__, PharmacyDispenseAllocation.__table__,
+                Invoice.__table__, InvoiceLine.__table__, StockTransaction.__table__, PharmacyDispenseAllocation.__table__,
             ],
         )
     maker = async_sessionmaker(bind=engine, expire_on_commit=False, class_=AsyncSession)

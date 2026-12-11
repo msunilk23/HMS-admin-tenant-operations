@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 
 from app.db.base import Base
 from app.models.public.user import Tenant
-from app.models.tenant import Department, Doctor, Invoice, LabOrder, LabResult, Patient, Visit
+from app.models.tenant import Department, Doctor, Invoice, InvoiceLine, LabOrder, LabResult, Patient, Visit
 from app.models.tenant.lab_order import can_transition_lab_order
 from app.services.lab_billing_service import create_lab_invoice_if_needed
 
@@ -153,7 +153,9 @@ async def test_concurrent_lab_to_billing_trigger(lab_context):
     invoice_ids = await asyncio.wait_for(asyncio.gather(create_invoice(), create_invoice()), timeout=10)
     async with await lab_context["new_session"]() as verify:
         assert invoice_ids[0] == invoice_ids[1]
-        assert await verify.scalar(select(func.count()).select_from(Invoice).where(Invoice.lab_order_id == order_id)) == 1
+        # A-14: the order's tests land once on the visit's single consolidated bill
+        assert await verify.scalar(select(func.count()).select_from(InvoiceLine).where(InvoiceLine.source_ref.like(f"{order_id}:%"))) == 2
+        assert await verify.scalar(select(func.count()).select_from(Invoice).where(Invoice.visit_id == lab_context["visit_id"], Invoice.source == "visit")) == 1
 
 
 @pytest.mark.asyncio(loop_scope="module")

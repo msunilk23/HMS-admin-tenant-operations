@@ -469,6 +469,11 @@ async def test_explicit_zero_price_from_master_is_a_valid_zero_charge(ctx):
         current_user={"sub": str(uuid.uuid4()), "role": "lab_technician", "tenant_schema": SCHEMA},
     )
     assert invoice is not None
-    assert invoice.total == 0.0
-    await session.rollback()
+    # A-14: the tests land on the visit's consolidated bill as a ₹0 line (not a missing charge)
+    from app.models.tenant.invoice import InvoiceLine
+    line = await session.scalar(select(InvoiceLine).where(InvoiceLine.source_ref == f"{order_id}:1"))
+    try:
+        assert line is not None and line.total == 0 and line.invoice_id == invoice.id
+    finally:
+        await session.rollback()
     await session.close()

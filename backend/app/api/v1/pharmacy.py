@@ -25,6 +25,8 @@ from app.models.tenant.generic_medicine import GenericMedicine
 from app.models.tenant.goods_receipt import GoodsReceipt, GoodsReceiptItem
 from app.models.tenant.hospital_formulary import HospitalFormulary
 from app.models.tenant.invoice import Invoice
+from app.services.invoice_lines import add_lines, pharmacy_line_inputs
+from app.services.invoice_payments import PaymentRejected, apply_payment
 from app.models.tenant.patient import Patient
 from app.models.tenant.pharmacy_dispense import PharmacyDispense, PharmacyDispenseItem
 from app.models.tenant.pharmacy_queue import PharmacyQueue
@@ -1519,16 +1521,9 @@ async def bill_pharmacy_dispense(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    # Compute totals from server-filtered hospital-supplied quantities.
     requested_total_quantity = sum(Decimal(str(li["qty"])) for li in li_dicts)
-    subtotal = sum(Decimal(str(li["total"])) for li in li_dicts)
-    gst_total = sum((
-        Decimal(str(li["qty"])) * Decimal(str(li["mrp"])) * (Decimal(str(li["gst_pct"])) / 100) * (1 - Decimal(str(li["dis_pct"])) / 100)
-        for li in li_dicts
-    ), Decimal("0"))
     if payload.discount != 0:
         raise HTTPException(status_code=400, detail="Pharmacy discounts require an approved server-side billing policy")
-    total = subtotal
 
     try:
         await validate_billable_dispense_quantities(
@@ -1541,15 +1536,17 @@ async def bill_pharmacy_dispense(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    # A-14: lines with GST breakup. MRP is tax-inclusive: the patient pays qty × MRP and the GST is carved out.
     invoice = Invoice(
         id=uuid.uuid4(),
         visit_id=rx.visit_id,
         uhid=patient.uhid if patient else None,
-        line_items=li_dicts,
-        subtotal=float(subtotal),
-        discount=payload.discount,
-        tax=float(gst_total.quantize(Decimal("0.01"))),
-        total=float(total),
+        line_items=[],
+        subtotal=Decimal("0"),
+        discount=Decimal("0"),
+        tax=Decimal("0"),
+        total=Decimal("0"),
+        paid_amount=Decimal("0"),
         source="pharmacy_dispense" if dispense else "pharmacy",
         pharmacy_queue_id=pq_id,
         pharmacy_dispense_id=dispense.id,
@@ -1557,6 +1554,9 @@ async def bill_pharmacy_dispense(
     )
     dispense.invoice_id = invoice.id
     session.add(invoice)
+    await session.flush()
+    await add_lines(session, invoice, await pharmacy_line_inputs(session, li_dicts, dispense_items))
+    total = Decimal(str(invoice.total))
     record_audit(session, current_user=current_user, action="PHARMACY_INVOICE_CREATED", resource_type="invoice", resource_id=invoice.id, patient_id=visit.patient_id, visit_id=visit.id, new_value={"invoice_id": str(invoice.id), "dispense_id": str(dispense.id), "queue_id": str(pq_id), "total": float(total), "line_count": len(li_dicts)})
 
     tenant = current_user.get("tenant_schema", "public")
@@ -1571,9 +1571,8 @@ async def bill_pharmacy_dispense(
         
         invoice.payment_method = "cash"
         invoice.status = "paid"
-        invoice.paid_amount = float(total)
+        invoice.paid_amount = total
         invoice.paid_at = datetime.now(timezone.utc)
-        invoice.billing_completed_at = invoice.paid_at
         emit_invoice_paid(session, invoice)
         record_audit(session, current_user=current_user, action="PHARMACY_PAYMENT_INITIATED", resource_type="invoice", resource_id=invoice.id, patient_id=dispense.patient_id, visit_id=dispense.visit_id, new_value={"invoice_id": str(invoice.id), "dispense_id": str(dispense.id), "payment_method": "cash", "amount": float(invoice.total)})
         record_audit(session, current_user=current_user, action="PHARMACY_PAYMENT_COMPLETED", resource_type="invoice", resource_id=invoice.id, patient_id=dispense.patient_id, visit_id=dispense.visit_id, new_value={"invoice_id": str(invoice.id), "dispense_id": str(dispense.id), "payment_method": "cash", "amount": float(invoice.total)})
@@ -1757,11 +1756,15 @@ async def verify_pharmacy_payment(
         return {"success": False, "status": "pending", "reason": "No captured payment found on Razorpay"}
 
     # Payment captured! Mark invoice and queue as paid/dispensed
-    invoice.razorpay_payment_id = payment.get("id")
-    invoice.payment_method = payment.get("method", "razorpay")
-    invoice.status = "paid"
-    invoice.paid_at = datetime.now(timezone.utc)
-    emit_invoice_paid(session, invoice)
+    # A-14: recorded as a payment so the invoice's paid amount and balance are right.
+    try:
+        recorded = await apply_payment(session, invoice, amount=invoice.balance,
+                                       payment_method=str(payment.get("method") or "razorpay"),
+                                       transaction_reference=payment.get("id"), gateway="razorpay")
+    except PaymentRejected as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if recorded is not None:
+        invoice.razorpay_payment_id = payment.get("id")
     dispense = await session.get(PharmacyDispense, invoice.pharmacy_dispense_id) if invoice.pharmacy_dispense_id else None
     if dispense is not None:
         try:

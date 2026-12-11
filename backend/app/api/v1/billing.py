@@ -23,14 +23,31 @@ from app.core.razorpay_service import create_razorpay_order, fetch_order_payment
 from app.services.razorpay_keys import tenant_razorpay_keys
 from app.db.engine import AsyncSessionLocal, get_session, tenant_schema_var
 from app.models.tenant.document import DOCUMENT_TYPE_INVOICE
-from app.models.tenant.invoice import Invoice, Payment, Refund, invoice_status_for_payment
+from app.models.tenant.invoice import (
+    CLOSED_INVOICE_STATUSES,
+    VISIT_BILL_SOURCE,
+    Invoice,
+    Payment,
+    Refund,
+)
+from app.models.tenant.tariff import Service
 from app.models.public.user import Tenant
 from app.models.tenant.patient import Patient
 from app.models.tenant.pharmacy_queue import PharmacyQueue
 from app.models.tenant.pharmacy_dispense import PharmacyDispense
 from app.models.tenant.visit import Visit
 from app.schemas.document import DocumentVersionRead
-from app.schemas.invoice import InvoiceCreate, InvoicePayment, InvoiceRead, PaymentRead, RefundCreate
+from app.schemas.invoice import (
+    InvoiceCreate,
+    InvoiceLineRead,
+    InvoicePayment,
+    InvoiceRead,
+    PaymentRead,
+    RefundCreate,
+    VisitStatement,
+)
+from app.services.invoice_lines import LineInput, add_lines, allocate_discount, invoice_lines, open_visit_bill, visit_statement
+from app.services.invoice_payments import PaymentRejected, apply_payment
 from app.services.outbox import emit_invoice_paid
 from app.services.document_service import (
     DocumentFinalizationError,
@@ -124,19 +141,11 @@ async def list_invoices(
     return rows
 
 
-def _compute_totals(line_items: list | None, discount: float, tax: float) -> float:
-    if discount < 0 or tax < 0:
-        raise HTTPException(status_code=400, detail="Discount and tax cannot be negative")
-    subtotal = sum(item.get("amount", 0) for item in (line_items or []))
-    if discount > subtotal:
-        raise HTTPException(status_code=400, detail="Discount cannot exceed subtotal")
-    total = subtotal - discount + tax
-    return subtotal, max(total, 0.0)
-
-
-def _invoice_to_snapshot(invoice: Invoice, visit: Visit | None, patient: Patient | None) -> dict:
+def _invoice_to_snapshot(invoice: Invoice, visit: Visit | None, patient: Patient | None,
+                         lines: list | None = None) -> dict:
     return canonical_invoice_snapshot(
         {
+            "lines": lines or [],
             "id": invoice.id,
             "visit_id": invoice.visit_id,
             "uhid": invoice.uhid,
@@ -169,29 +178,24 @@ async def _record_payment(
     session: AsyncSession,
     current_user: dict | None = None,
 ) -> Payment:
-    if invoice.status in ("cancelled", "refunded", "paid"):
-        raise HTTPException(status_code=400, detail=f"Invoice already {invoice.status}")
-    amount = payload.amount if payload.amount is not None else invoice.balance
-    if amount <= 0 or amount > invoice.balance:
-        raise HTTPException(status_code=400, detail="Payment amount must be greater than zero and no more than the balance")
-    payment = Payment(
-        id=uuid.uuid4(), invoice_id=invoice.id, amount=amount,
-        payment_method=payload.payment_method, transaction_reference=payload.transaction_reference,
-        gateway="razorpay" if payload.payment_method == "razorpay" else None,
-        paid_at=datetime.now(timezone.utc),
-    )
     if invoice.source == "pharmacy_dispense":
-        record_audit(session, current_user=current_user, action="PHARMACY_PAYMENT_INITIATED", resource_type="invoice", resource_id=invoice.id, visit_id=invoice.visit_id, new_value={"invoice_id": str(invoice.id), "dispense_id": str(invoice.pharmacy_dispense_id), "payment_method": payload.payment_method, "amount": amount})
+        record_audit(session, current_user=current_user, action="PHARMACY_PAYMENT_INITIATED", resource_type="invoice", resource_id=invoice.id, visit_id=invoice.visit_id, new_value={"invoice_id": str(invoice.id), "dispense_id": str(invoice.pharmacy_dispense_id), "payment_method": payload.payment_method, "amount": str(payload.amount if payload.amount is not None else invoice.balance)})
     visit = await session.get(Visit, invoice.visit_id)
-    session.add(payment)
-    invoice.paid_amount = float(invoice.paid_amount) + amount
-    invoice.payment_method = payload.payment_method
-    invoice.status = invoice_status_for_payment(float(invoice.total), float(invoice.paid_amount))
+    try:
+        payment = await apply_payment(
+            session, invoice,
+            amount=payload.amount if payload.amount is not None else invoice.balance,
+            payment_method=payload.payment_method,
+            transaction_reference=payload.transaction_reference,
+            gateway="razorpay" if payload.payment_method == "razorpay" else None,
+        )
+    except PaymentRejected as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if payment is None:
+        raise HTTPException(status_code=409, detail="This transaction reference was already recorded")
     if invoice.status == "paid":
-        invoice.paid_at = payment.paid_at
-        invoice.billing_completed_at = payment.paid_at
-        invoice.receipt_number = invoice.receipt_number or f"RCT-{datetime.now(timezone.utc):%Y%m%d}-{str(invoice.id)[:8].upper()}"
-        emit_invoice_paid(session, invoice)
+        if visit is not None and invoice.source == VISIT_BILL_SOURCE:
+            visit.billing_completed_at = payment.paid_at
         if invoice.source == "pharmacy_dispense":
             record_audit(session, current_user=current_user, action="PHARMACY_PAYMENT_COMPLETED", resource_type="invoice", resource_id=invoice.id, visit_id=invoice.visit_id, new_value={"invoice_id": str(invoice.id), "dispense_id": str(invoice.pharmacy_dispense_id), "paid_amount": str(invoice.paid_amount), "payment_method": payload.payment_method})
     record_audit(
@@ -204,7 +208,7 @@ async def _record_payment(
         visit_id=invoice.visit_id,
         new_value={
             "invoice_id": invoice.id,
-            "amount": amount,
+            "amount": str(payment.amount),
             "payment_method": payload.payment_method,
             "status": invoice.status,
         },
@@ -267,56 +271,89 @@ async def create_invoice(
     session: AsyncSession = Depends(get_session),
     current_user: dict = Depends(require_role("receptionist", "billing_officer", "hospital_admin")),
 ):
+    """Add charges to the visit's consolidated bill (A-14), opening the bill if the visit has none.
+
+    Each line may name a tariff ``service_id`` (its SAC and GST rate are used) or give a free-text description
+    and amount (GST from ``gst_rate``, default 0). A bill-level ``discount`` is spread over the new lines before
+    GST. GST is always computed from the lines: a non-zero ``tax`` is refused.
+    """
     visit = await session.get(Visit, payload.visit_id)
     if not visit:
         raise HTTPException(status_code=404, detail="Visit not found")
-
-    # Check for duplicate draft invoice
-    existing = (await session.execute(
-        select(Invoice).where(Invoice.visit_id == payload.visit_id, Invoice.status == "draft")
-    )).scalar_one_or_none()
-    if existing:
-        raise HTTPException(status_code=409, detail="A draft invoice already exists for this visit")
+    if payload.tax:
+        raise HTTPException(status_code=422, detail="Tax is computed from each line's GST rate; send gst_rate on the lines instead")
+    if not payload.line_items:
+        raise HTTPException(status_code=422, detail="At least one line is required")
 
     patient = await session.get(Patient, visit.patient_id)
-    li_dicts = [item.model_dump() for item in (payload.line_items or [])]
-    subtotal, total = _compute_totals(li_dicts, payload.discount, payload.tax)
-
-    invoice = Invoice(
-        id=uuid.uuid4(),
-        visit_id=payload.visit_id,
-        uhid=patient.uhid if patient else None,
-        line_items=li_dicts,
-        subtotal=subtotal,
-        discount=payload.discount,
-        tax=payload.tax,
-        total=total,
-        status="draft",
-    )
-    invoice.billing_started_at = datetime.now(timezone.utc)
-    session.add(invoice)
+    inputs: list[LineInput] = []
+    for item in payload.line_items:
+        service = await session.get(Service, item.service_id) if item.service_id else None
+        if item.service_id and (service is None or not service.is_active):
+            raise HTTPException(status_code=422, detail="Service not found or inactive")
+        source = service.category if service and service.category in ("consultation", "lab", "procedure", "package") else "other"
+        inputs.append(LineInput(
+            description=item.description or (service.name if service else "Charge"),
+            qty=Decimal(str(item.qty)),
+            rate=Decimal(str(item.rate if item.rate is not None else item.amount)),
+            gst_rate=Decimal(str(service.gst_rate)) if service else Decimal(str(item.gst_rate or 0)),
+            hsn_sac=(service.sac_hsn if service else item.hsn_sac),
+            service_id=service.id if service else None,
+            source=source,
+        ))
+    try:
+        allocate_discount(inputs, Decimal(str(payload.discount or 0)))
+        bill = await open_visit_bill(session, visit, uhid=patient.uhid if patient else None)
+        created = not bill.line_items
+        added = await add_lines(session, bill, inputs)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if visit.billing_started_at is None:
+        visit.billing_started_at = datetime.now(timezone.utc)
     record_audit(
         session,
         current_user=current_user,
-        action="CREATE",
+        action="CREATE" if created else "UPDATE",
         resource_type="invoice",
-        resource_id=invoice.id,
-        visit_id=invoice.visit_id,
+        resource_id=bill.id,
+        visit_id=bill.visit_id,
         new_value={
-            "line_items": li_dicts,
-            "subtotal": subtotal,
-            "discount": payload.discount,
-            "tax": payload.tax,
-            "total": total,
-            "status": invoice.status,
+            "lines_added": [{"description": li.description, "total": str(li.total), "gst_rate": str(li.gst_rate)}
+                            for li in added],
+            "discount": str(payload.discount),
+            "total": str(bill.total),
+            "status": bill.status,
         },
     )
 
     # Billing is a separate downstream workflow; it does not mutate OPD visit state.
 
     await session.commit()
-    await session.refresh(invoice)
-    return invoice
+    await session.refresh(bill)
+    return bill
+
+
+@router.get("/visit/{visit_id}/statement", response_model=VisitStatement)
+async def get_visit_statement(
+    visit_id: uuid.UUID,
+    session: AsyncSession = Depends(get_session),
+    _: dict = Depends(require_role("receptionist", "billing_officer", "nurse", "doctor", "hospital_admin")),
+):
+    """Every charge of the visit: the consolidated bill and any pharmacy invoices, with GST totals by rate."""
+    if not await session.get(Visit, visit_id):
+        raise HTTPException(status_code=404, detail="Visit not found")
+    return await visit_statement(session, visit_id)
+
+
+@router.get("/{invoice_id}/lines", response_model=List[InvoiceLineRead])
+async def list_invoice_lines(
+    invoice_id: uuid.UUID,
+    session: AsyncSession = Depends(get_session),
+    _: dict = Depends(require_role("receptionist", "billing_officer", "nurse", "doctor", "hospital_admin")),
+):
+    if not await session.get(Invoice, invoice_id):
+        raise HTTPException(status_code=404, detail="Invoice not found")
+    return await invoice_lines(session, invoice_id)
 
 
 @router.get("/visit/{visit_id}", response_model=InvoiceRead)
@@ -325,10 +362,13 @@ async def get_invoice_by_visit(
     session: AsyncSession = Depends(get_session),
     _: dict = Depends(require_role("receptionist", "billing_officer", "nurse", "doctor", "hospital_admin")),
 ):
+    # A-14: the visit's live consolidated bill when there is one, else its latest invoice.
     invoice = (await session.execute(
         select(Invoice)
         .where(Invoice.visit_id == visit_id)
-        .order_by(Invoice.created_at.desc())
+        .order_by((Invoice.source == VISIT_BILL_SOURCE).desc(),
+                  Invoice.status.in_(CLOSED_INVOICE_STATUSES).asc(),
+                  Invoice.created_at.desc())
         .limit(1)
     )).scalar_one_or_none()
     if not invoice:
@@ -430,7 +470,7 @@ async def finalize_invoice_document(
 
     visit = await session.get(Visit, invoice.visit_id)
     patient = await session.get(Patient, visit.patient_id) if visit else None
-    snapshot = _invoice_to_snapshot(invoice, visit, patient)
+    snapshot = _invoice_to_snapshot(invoice, visit, patient, await invoice_lines(session, invoice.id))
 
     generated_by_user_id = None
     sub = current_user.get("sub")
@@ -523,7 +563,7 @@ async def refund_invoice(
         await _require_pharmacy_permission(session, _, "PHARMACY_BILLING_PAYMENT")
     if invoice.status != "paid":
         raise HTTPException(status_code=400, detail="Only fully paid invoices can be refunded")
-    if payload.amount is not None and payload.amount != float(invoice.paid_amount):
+    if payload.amount is not None and Decimal(str(payload.amount)) != Decimal(str(invoice.paid_amount)):
         raise HTTPException(status_code=400, detail="Only full invoice refunds are supported")
     session.add(Refund(
         id=uuid.uuid4(), invoice_id=invoice.id, amount=invoice.paid_amount,
@@ -633,11 +673,15 @@ async def sync_razorpay_payment(
     if not payment:
         raise HTTPException(status_code=402, detail="No captured payment found on Razorpay for this order")
 
-    invoice.razorpay_payment_id = payment.get("id")
-    invoice.payment_method = payment.get("method", "razorpay")
-    invoice.status = "paid"
-    invoice.paid_at = datetime.now(timezone.utc)
-    emit_invoice_paid(session, invoice)
+    amount = (Decimal(str(payment["amount"])) / 100) if payment.get("amount") is not None else invoice.balance
+    try:
+        recorded = await apply_payment(session, invoice, amount=amount,
+                                       payment_method=str(payment.get("method") or "razorpay"),
+                                       transaction_reference=payment.get("id"), gateway="razorpay")
+    except PaymentRejected as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if recorded is not None:
+        invoice.razorpay_payment_id = payment.get("id")
 
     await _authorize_linked_pharmacy_dispense(invoice, session, current_user=current_user)
 
@@ -689,8 +733,8 @@ async def resend_pos_request(
         "razorpay_key_id": keys.key_id,
         "razorpay_order_id": invoice.razorpay_order_id,
         "invoice_id": str(invoice.id),
-        "amount": int(float(invoice.total) * 100),
-        "amount_display": f"₹{float(invoice.total):.0f}",
+        "amount": int(invoice.balance * 100),
+        "amount_display": f"₹{invoice.balance:.0f}",
         "patient_name": f"{patient.first_name} {patient.last_name}" if patient else "Patient",
         "uhid": invoice.uhid or "",
         "description": invoice.line_items[0]["description"] if invoice.line_items else "Consultation Fee",
@@ -728,11 +772,18 @@ async def admit_patient_manually(
         raise HTTPException(status_code=404, detail="Invoice not found")
     if invoice.status == "paid":
         return invoice
+    if invoice.status in CLOSED_INVOICE_STATUSES:
+        raise HTTPException(status_code=409, detail=f"Invoice is {invoice.status}")
 
-    invoice.payment_method = "cash"
-    invoice.status = "paid"
-    invoice.paid_at = datetime.now(timezone.utc)
-    emit_invoice_paid(session, invoice)
+    # A-14: the cash collected is recorded as a payment of the balance, so the bill's paid amount is right
+    # when later charges (lab, procedures) are added to it.
+    if invoice.balance > 0:
+        await apply_payment(session, invoice, amount=invoice.balance, payment_method="cash")
+    else:
+        invoice.payment_method = "cash"
+        invoice.status = "paid"
+        invoice.paid_at = datetime.now(timezone.utc)
+        emit_invoice_paid(session, invoice)
 
     await _authorize_linked_pharmacy_dispense(
         invoice,

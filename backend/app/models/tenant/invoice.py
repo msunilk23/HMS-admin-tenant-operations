@@ -2,11 +2,19 @@ from typing import Optional
 import uuid
 from datetime import datetime
 
-from sqlalchemy import DateTime, ForeignKey, Numeric, String, Text, UniqueConstraint
+from decimal import Decimal
+
+from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Index, Integer, Numeric, String, Text, UniqueConstraint, func, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base, TimestampMixin
+
+
+# A-14: ``source`` of the visit's consolidated bill (consultation, lab and procedure lines). One open visit bill
+# per visit; pharmacy dispenses keep their own invoice (``pharmacy_dispense``) because payment gates the dispense.
+VISIT_BILL_SOURCE = "visit"
+CLOSED_INVOICE_STATUSES = ("cancelled", "refunded")
 
 
 class Invoice(Base, TimestampMixin):
@@ -14,12 +22,16 @@ class Invoice(Base, TimestampMixin):
     __table_args__ = (
         UniqueConstraint("pharmacy_dispense_id", name="uq_invoices_pharmacy_dispense"),
         UniqueConstraint("lab_order_id", name="uq_invoices_lab_order_id"),
+        Index("uq_invoices_open_visit_bill", "visit_id", unique=True,
+              postgresql_where=text("source = 'visit' AND status NOT IN ('cancelled', 'refunded')"),
+              sqlite_where=text("source = 'visit' AND status NOT IN ('cancelled', 'refunded')")),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     visit_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("visits.id"), nullable=False, index=True)
     uhid: Mapped[str] = mapped_column(String(20), nullable=False, index=True)
-    # e.g. [{"description": "Consultation", "amount": 500.00}, {"description": "CBC Test", "amount": 300.00}]
+    # A-14: read-only mirror of ``invoice_lines`` for older clients, e.g.
+    # [{"description": "Consultation", "amount": 500.00, "cgst": 0.0, ...}]. ``invoice_lines`` is authoritative.
     line_items: Mapped[Optional[list]] = mapped_column(JSONB)
     subtotal: Mapped[float] = mapped_column(Numeric(10, 2), nullable=False, default=0.0)
     discount: Mapped[float] = mapped_column(Numeric(10, 2), nullable=False, default=0.0)
@@ -41,8 +53,52 @@ class Invoice(Base, TimestampMixin):
     lab_order_id: Mapped[Optional[uuid.UUID]] = mapped_column(ForeignKey("lab_orders.id"), nullable=True, index=True)
 
     @property
-    def balance(self) -> float:
-        return max(float(self.total) - float(self.paid_amount), 0.0)
+    def balance(self) -> Decimal:
+        balance = Decimal(str(self.total or 0)) - Decimal(str(self.paid_amount or 0))
+        return balance if balance > 0 else Decimal("0.00")
+
+
+INVOICE_LINE_SOURCES = ("consultation", "lab", "procedure", "package", "pharmacy", "other")
+
+
+class InvoiceLine(Base):
+    """A-14: one charge on an invoice, with its GST breakup. All money is Numeric(12, 2).
+
+    ``total = taxable_value + cgst + sgst + igst``. For a tax-exclusive line (tariff services)
+    ``taxable_value = qty × rate − discount``; for a tax-inclusive line (pharmacy MRP)
+    ``total = qty × rate − discount`` and the tax is carved out of it (see ``app.services.invoice_lines``).
+    """
+
+    __tablename__ = "invoice_lines"
+    __table_args__ = (
+        UniqueConstraint("invoice_id", "line_no", name="uq_invoice_lines_invoice_line_no"),
+        UniqueConstraint("invoice_id", "source", "source_ref", name="uq_invoice_lines_source_ref"),
+        CheckConstraint("qty > 0", name="ck_invoice_lines_qty"),
+        CheckConstraint("rate >= 0 AND discount >= 0", name="ck_invoice_lines_amounts"),
+        CheckConstraint("gst_rate >= 0 AND gst_rate <= 100", name="ck_invoice_lines_gst_rate"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    invoice_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("invoices.id", ondelete="CASCADE"), nullable=False, index=True)
+    line_no: Mapped[int] = mapped_column(Integer, nullable=False)
+    source: Mapped[str] = mapped_column(String(20), nullable=False)
+    # what the charge came from: "<lab_order_id>:<test>", a dispense item id, ...; unique per invoice and source
+    source_ref: Mapped[Optional[str]] = mapped_column(String(120), nullable=True, index=True)
+    service_id: Mapped[Optional[uuid.UUID]] = mapped_column(ForeignKey("services.id"), nullable=True, index=True)
+    description: Mapped[str] = mapped_column(String(300), nullable=False)
+    hsn_sac: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
+    qty: Mapped[Decimal] = mapped_column(Numeric(12, 3), nullable=False)
+    rate: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    discount: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False, default=Decimal("0"))
+    taxable_value: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    gst_rate: Mapped[Decimal] = mapped_column(Numeric(5, 2), nullable=False, default=Decimal("0"))
+    cgst: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False, default=Decimal("0"))
+    sgst: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False, default=Decimal("0"))
+    igst: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False, default=Decimal("0"))
+    total: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
+    tax_inclusive: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    details: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
 
 class Payment(Base):
