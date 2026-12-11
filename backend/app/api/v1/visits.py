@@ -24,7 +24,8 @@ from app.models.tenant.queue_token import QueueToken
 from app.models.tenant.visit import Visit, VisitStatus
 from app.schemas.visit import VisitCreate, VisitDispatch, VisitRead, VisitStatusUpdate
 from app.schemas.tat import VisitTATRead
-from app.services import tariff
+from app.services import patient_allergies, tariff
+from app.schemas.patient_allergy import AllergyRead
 from app.services.tat import build_visit_tat
 from app.services.visit_workflow import VisitTransitionSource, VisitWorkflowService
 from app.services.patient_routing import present_step
@@ -250,6 +251,9 @@ async def get_visit(
     result.doctor_name = doctor.full_name if doctor else None
     result.department_name = dept.name if dept else None
     result.doctor_consultation_fee = await _prefill_fee(session, visit, doctor)
+    banner = await patient_allergies.banner(session, visit.patient_id, visit)  # A-17
+    result.allergies = [AllergyRead.model_validate(a) for a in banner["allergies"]]
+    result.known_no_allergies = banner["known_no_allergies"]
     return result
 
 

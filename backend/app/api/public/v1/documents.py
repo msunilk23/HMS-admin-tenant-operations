@@ -19,7 +19,7 @@ from app.core.config import settings
 from app.core.rate_limit import client_ip, hit_rate_limit
 from app.db.engine import AsyncSessionLocal, tenant_schema_var
 from app.models.public.user import Tenant
-from app.models.tenant.document import DOCUMENT_TYPE_PRESCRIPTION, DocumentVersion
+from app.models.tenant.document import PATIENT_DOCUMENT_TYPES, DocumentVersion
 from app.services.document_links import DocumentLinkError, verify_document_token
 from app.services.document_service import DocumentIntegrityError, read_document_bytes
 from app.services.prescription_document import prescription_document_storage
@@ -41,7 +41,7 @@ async def load_document_bytes(tenant_schema: str, document_id: uuid.UUID) -> Opt
                 return None
             await session.execute(text(f"SET search_path TO {quoted_schema(tenant_schema)}, public"))
             document = await session.get(DocumentVersion, document_id)
-            if document is None or document.document_type != DOCUMENT_TYPE_PRESCRIPTION:
+            if document is None or document.document_type not in PATIENT_DOCUMENT_TYPES:
                 return None
             try:
                 return await asyncio.to_thread(read_document_bytes, prescription_document_storage, document)

@@ -45,6 +45,7 @@ from app.services.visit_workflow import VisitTransitionSource, VisitWorkflowServ
 from app.services.appointment_notifications import notify_appointment
 from app.services.appointment_status import actor_id, can_transition, occupies_capacity, set_status
 from app.services.audit_service import record_audit
+from app.services import follow_up
 from app.services.invoice_lines import registration_bill
 from app.services.doctor_availability_service import active_schedules, available_slots, tenant_timezone, validate_slot
 from app.services.notifications import TemplateKey
@@ -594,7 +595,15 @@ async def checkin_appointment(
     fee = (await tariff.consultation_fee(session, doctor, rate_plan_id=visit_rate_plan_id, facility_id=facility_id,
                                          on=await tariff.tenant_today(session))
            if doctor else Decimal("0"))
-    needs_payment = fee > 0 and not body.waive_fee
+    # A-17: the doctor's free follow-up rule decides the waiver; the client flag can no longer force one.
+    try:
+        follow = await follow_up.apply_at_check_in(session, appt.patient_id, doctor,
+                                                   requested=body.waive_fee and fee > 0)
+    except follow_up.FollowUpNotEligible as exc:
+        await session.rollback()
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    waive_fee = follow.eligible and fee > 0
+    needs_payment = fee > 0 and not waive_fee
 
     # Create Visit in the canonical OPD lifecycle; billing remains a separate downstream concern.
     visit = Visit(
@@ -607,6 +616,7 @@ async def checkin_appointment(
         department_id=department_id,
         rate_plan_id=visit_rate_plan_id,
         status=VisitStatus.REGISTERED.value,
+        follow_up_of_visit_id=follow.index_visit_id if waive_fee else None,
     )
     session.add(visit)
     await session.flush()  # ensure visit.id exists before invoice FK
@@ -622,7 +632,7 @@ async def checkin_appointment(
 
     # A-14: open the visit's consolidated bill with the consultation line (₹0 paid bill for a waived follow-up)
     now = datetime.now(timezone.utc)
-    invoice = await registration_bill(session, visit, doctor, fee, waive_fee=body.waive_fee,
+    invoice = await registration_bill(session, visit, doctor, fee, waive_fee=waive_fee,
                                       uhid=patient.uhid if patient else None, now=now)
 
     # Create QueueToken — numbered per department when available, via the

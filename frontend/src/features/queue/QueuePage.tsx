@@ -4,6 +4,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useWebSocket } from '@/hooks/useWebSocket'
 import { queueService } from '@/services/queueService'
 import { patientService } from '@/services/patientService'
+import { useFollowUpEligibility } from '@/services/patientClinicalService'
 import { departmentService, doctorService, billingService } from '@/services/clinicalService'
 import { RegisterPatientModal } from '@/components/shared/RegisterPatientModal'
 import type { Doctor, Patient, QueueToken, Invoice } from '@/types/common'
@@ -40,7 +41,6 @@ export default function QueuePage() {
   const [selectedDeptId, setSelectedDeptId] = useState<string>('')
   const [selectedDoctorId, setSelectedDoctorId] = useState<string>('')
   const [filterDeptId, setFilterDeptId] = useState<string>('')
-  const [waiveFee, setWaiveFee] = useState(false)
   const [payMode, setPayMode] = useState<'cash' | 'online'>('cash')
   const [showCompleted, setShowCompleted] = useState(false)
   const [showCancelled, setShowCancelled] = useState(false)
@@ -93,6 +93,11 @@ export default function QueuePage() {
     staleTime: 60_000,
   })
 
+  // A-17: the server applies the doctor's free follow-up rule at check-in; this is its preview.
+  const { data: followUp } = useFollowUpEligibility(
+    issueStep === 'confirm' ? selectedPatient?.id : undefined, selectedDoctorId || undefined)
+  const waiveFee = !!followUp?.eligible
+
   const { data: deptDoctors = [] } = useQuery<Doctor[]>({
     queryKey: ['doctors', 'by-dept', selectedDeptId],
     queryFn: () => doctorService.list({ department_id: selectedDeptId }),
@@ -133,7 +138,6 @@ export default function QueuePage() {
     setPriorityReason('')
     setSelectedDeptId('')
     setSelectedDoctorId('')
-    setWaiveFee(false)
     setPayMode('cash')
     setIssueError(null)
     setOverrideReason('')
@@ -149,7 +153,6 @@ export default function QueuePage() {
       doctor_id: selectedDoctorId || undefined,
       priority,
       priority_reason: priorityReason || undefined,
-      waive_fee: waiveFee,
       walkin_override_reason: needsOverride && overrideReason.trim() ? overrideReason.trim() : undefined,
     }),
     onError: (error) => setIssueError(issueErrorFrom(error)),
@@ -617,7 +620,7 @@ export default function QueuePage() {
         )
         const lastVisit = pastVisits.length > 0 ? new Date(pastVisits[0].visit_date) : null
         const daysDiff = lastVisit ? Math.floor((today.getTime() - new Date(lastVisit).setHours(0,0,0,0)) / 86400000) : null
-        const isFollowUp = daysDiff !== null && daysDiff <= 7
+        const isFollowUp = waiveFee
         const lastVisitLabel = lastVisit
           ? `${lastVisit.toLocaleDateString('en-GB')} (${daysDiff === 0 ? 'today' : daysDiff === 1 ? '1 day ago' : `${daysDiff} days ago`})`
           : null
@@ -652,22 +655,12 @@ export default function QueuePage() {
                   )}
                 </div>
 
-                {/* Follow-up waiver */}
-                {fee > 0 && isFollowUp && (
-                  <label className="flex items-start gap-3 bg-green-50 border border-green-200 rounded-xl px-4 py-3 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={waiveFee}
-                      onChange={e => setWaiveFee(e.target.checked)}
-                      className="mt-0.5 accent-green-600 w-4 h-4"
-                    />
-                    <div>
-                      <p className="text-sm font-medium text-green-800">Waive consultation fee</p>
-                      <p className="text-xs text-green-700 mt-0.5">
-                        Last visit was {daysDiff} {daysDiff === 1 ? 'day' : 'days'} ago — follow-up within 7 days is free.
-                      </p>
-                    </div>
-                  </label>
+                {/* Free follow-up (A-17: decided by the doctor's rule on the server) */}
+                {waiveFee && (
+                  <div className="bg-green-50 border border-green-200 rounded-xl px-4 py-3">
+                    <p className="text-sm font-medium text-green-800">Free follow-up — no consultation fee</p>
+                    <p className="text-xs text-green-700 mt-0.5">{followUp?.reason}</p>
+                  </div>
                 )}
 
                 {/* Payment mode toggle */}

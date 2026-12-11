@@ -1,0 +1,27 @@
+"""Per-hospital settings stored in the tenant schema (A-17)."""
+from __future__ import annotations
+
+import uuid
+from typing import Any
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models.tenant.patient_allergy import HospitalSetting
+
+SHOW_DIAGNOSIS_ON_PATIENT_COPY = "show_diagnosis_on_patient_copy"
+DEFAULTS: dict[str, Any] = {SHOW_DIAGNOSIS_ON_PATIENT_COPY: True}
+
+
+async def get_setting(session: AsyncSession, key: str) -> Any:
+    row = await session.get(HospitalSetting, key)
+    return row.value if row is not None else DEFAULTS.get(key)
+
+
+async def set_setting(session: AsyncSession, key: str, value: Any, *, updated_by: uuid.UUID | None) -> Any:
+    row = await session.get(HospitalSetting, key)
+    if row is None:
+        session.add(HospitalSetting(key=key, value=value, updated_by=updated_by))
+    else:
+        row.value = value
+        row.updated_by = updated_by
+    return value

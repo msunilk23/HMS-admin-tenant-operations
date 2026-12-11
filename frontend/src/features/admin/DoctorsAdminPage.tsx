@@ -57,6 +57,8 @@ const doctorEditSchema = z.object({
   consultation_fee: z.coerce.number().min(0),
   qualification: z.string().optional(),
   experience_years: z.coerce.number().min(0).max(60).optional(),
+  free_follow_up_days: z.coerce.number().int().min(0).max(365),
+  free_follow_up_visits: z.coerce.number().int().min(0).max(20),
 })
 type DoctorEditForm = z.infer<typeof doctorEditSchema>
 
@@ -341,6 +343,8 @@ function DoctorsTab({ departments }: { departments: Department[] }) {
       consultation_fee: doc.consultation_fee,
       qualification: doc.qualification ?? '',
       experience_years: doc.experience_years ?? undefined,
+      free_follow_up_days: doc.free_follow_up_days ?? 7,
+      free_follow_up_visits: doc.free_follow_up_visits ?? 1,
     })
   }
 
@@ -598,6 +602,14 @@ function DoctorsTab({ departments }: { departments: Department[] }) {
             className="space-y-4"
           >
             <DoctorProfileFields form={editForm as unknown as ReturnType<typeof useForm<DoctorOnboardForm>>} />
+            <div className="grid grid-cols-2 gap-4">
+              <FormField label="Free follow-up within (days, 0 = none)" error={editForm.formState.errors.free_follow_up_days?.message}>
+                <input {...editForm.register('free_follow_up_days')} type="number" min={0} max={365} className={inputCls} />
+              </FormField>
+              <FormField label="Free follow-ups per paid visit" error={editForm.formState.errors.free_follow_up_visits?.message}>
+                <input {...editForm.register('free_follow_up_visits')} type="number" min={0} max={20} className={inputCls} />
+              </FormField>
+            </div>
             <div className="flex justify-end gap-3 pt-2">
               <button type="button" onClick={() => setEditing(null)} className="px-4 py-2 text-sm text-gray-600">Cancel</button>
               <button

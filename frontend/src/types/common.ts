@@ -91,6 +91,8 @@ export interface Doctor {
   qualification?: string
   experience_years?: number
   is_active: boolean
+  free_follow_up_days?: number   // A-17
+  free_follow_up_visits?: number
 }
 
 export interface StaffUser {

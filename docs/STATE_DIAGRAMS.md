@@ -109,6 +109,15 @@ stateDiagram-v2
 
 Counter payments are accepted only while the collecting user's shift is `OPEN`.
 
+### Patient allergy (A-17)
+
+```mermaid
+stateDiagram-v2
+    [*] --> active: recorded (nurse, doctor, admin) or copied from vitals text
+    active --> active: type / severity / reaction updated (audited)
+    active --> inactive: inactivated with a reason (row kept)
+```
+
 ---
 
 ## Pharmacy fulfillment state

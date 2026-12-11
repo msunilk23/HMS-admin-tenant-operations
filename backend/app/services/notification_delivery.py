@@ -37,7 +37,7 @@ from app.services.document_links import DocumentLinkError, document_link_url
 from app.services.notifications import DOCUMENT_LINK_VARIABLE
 from app.models.tenant.outbox_event import OutboxEvent, OutboxStatus
 from app.services.outbox import EventType, emit_event
-from app.services.prescription_document import ensure_prescription_document
+from app.services.prescription_document import ensure_patient_copy_document
 from app.worker.outbox_consumer import HandlerRegistry, OutboxMessage, quoted_schema
 
 logger = logging.getLogger(__name__)
@@ -251,7 +251,7 @@ class NotificationDelivery:
         rx = await s.get(Prescription, uuid.UUID(str(attachment["prescription_id"])))
         if rx is None:
             raise _Unsendable("prescription not found")
-        document, _ = await ensure_prescription_document(s, rx)   # PrescriptionDocumentError → outbox retry
+        document = await ensure_patient_copy_document(s, rx)   # PrescriptionDocumentError → outbox retry
         try:
             return document_link_url(schema, document.id)
         except DocumentLinkError as exc:

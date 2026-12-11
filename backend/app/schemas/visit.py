@@ -1,10 +1,11 @@
 import uuid
 from datetime import datetime
-from typing import Literal, Optional
+from typing import List, Literal, Optional
 
 from pydantic import BaseModel
 
 from app.models.tenant.visit import VisitStatus
+from app.schemas.patient_allergy import AllergyRead
 
 
 class VisitCreate(BaseModel):
@@ -34,6 +35,10 @@ class VisitRead(BaseModel):
     priority: Optional[str] = None      # emergency | senior_citizen | normal
     token_no: Optional[int] = None      # today's queue token number
     has_lab_order: Optional[bool] = None  # True if a LabOrder exists for this visit
+    # A-17: banner data (GET /visits/{id}); a free follow-up names the paid visit it followed
+    follow_up_of_visit_id: Optional[uuid.UUID] = None
+    allergies: Optional[List[AllergyRead]] = None
+    known_no_allergies: Optional[bool] = None
 
     model_config = {"from_attributes": True}
 
@@ -50,3 +55,4 @@ class VisitDispatch(BaseModel):
     # pharmacy = send to hospital pharmacy → creates PharmacyQueue → dispatched_pharmacy
     # lab      = send to lab → activates LabOrder → dispatched_lab
     # pharmacy and lab are independent — both can be dispatched for the same visit
+
