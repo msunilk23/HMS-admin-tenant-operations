@@ -11,6 +11,7 @@ from app.models.tenant.lab_order import LabOrder, LabResult
 from app.models.tenant.lab_test_master import LabTestMaster
 from app.models.tenant.pharmacy_queue import PharmacyQueue
 from app.models.tenant.cashier_shift import CashierShift
+from app.models.tenant.patient_allergy import HospitalSetting, PatientAllergy
 from app.models.tenant.invoice import (
     BillingApprovalRequest,
     CreditNote,
@@ -95,6 +96,8 @@ __all__ = [
     "Payment",
     "InvoiceLine",
     "CashierShift",
+    "PatientAllergy",
+    "HospitalSetting",
     "BillingApprovalRequest",
     "CreditNote",
     "CreditNoteLine",

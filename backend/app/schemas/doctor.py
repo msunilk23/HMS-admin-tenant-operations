@@ -23,6 +23,9 @@ class DoctorUpdate(BaseModel):
     qualification: Optional[str] = Field(None, max_length=500)
     experience_years: Optional[int] = Field(None, ge=0, le=60)
     is_active: Optional[bool] = None
+    # A-17: free follow-up window (days; 0 = none) and free revisits per paid visit
+    free_follow_up_days: Optional[int] = Field(None, ge=0, le=365)
+    free_follow_up_visits: Optional[int] = Field(None, ge=0, le=20)
 
 
 class DoctorRead(BaseModel):
@@ -38,6 +41,8 @@ class DoctorRead(BaseModel):
     qualification: Optional[str] = None
     experience_years: Optional[int] = None
     is_active: bool
+    free_follow_up_days: Optional[int] = 7
+    free_follow_up_visits: Optional[int] = 1
     temp_password: Optional[str] = None  # only set immediately after creation
 
     model_config = {"from_attributes": True}

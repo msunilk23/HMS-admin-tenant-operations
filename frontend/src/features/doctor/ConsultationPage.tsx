@@ -16,6 +16,7 @@ import { labService } from '@/services/labService'
 import { useWebSocket } from '@/hooks/useWebSocket'
 import type { Visit, Vitals, PatientHistoryItem, Consultation } from '@/types/common'
 import ClinicalAlertBanner from '@/components/shared/ClinicalAlertBanner'
+import BookFollowUpButton from '@/components/shared/BookFollowUpButton'
 import { masterDataService, type ICD10Code } from '@/services/masterDataService'
 import CompleteConsultationDialog from '@/components/shared/CompleteConsultationDialog'
 
@@ -540,7 +541,7 @@ export default function ConsultationPage() {
           <PatientHistoryPanel history={patientHistory} loading={historyLoading} />
         ) : (
           <>
-            <ClinicalAlertBanner patientId={selectedVisit.patient_id} />
+            <ClinicalAlertBanner patientId={selectedVisit.patient_id} canEdit />
             {isConsultationCompleted && (
               <div role="status" className="bg-emerald-50 border border-emerald-200 rounded-xl p-4 text-sm text-emerald-800">
                 This consultation is completed and the Visit is closed. Further clinical changes require the controlled amendment workflow.
@@ -628,8 +629,14 @@ export default function ConsultationPage() {
               </SoapField>
 
               <SoapField label="Follow-up Date">
-                <input {...register('follow_up_date')} type="date"
-                  className="border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary/30 w-48" />
+                <div className="flex items-center gap-3">
+                  <input {...register('follow_up_date')} type="date"
+                    className="border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary/30 w-48" />
+                  {selectedVisit && (
+                    <BookFollowUpButton visitId={selectedVisit.id} disabled={!watch('follow_up_date')} />
+                  )}
+                </div>
+                <p className="mt-1 text-xs text-gray-500">Save the consultation first; the follow-up is booked on the saved date.</p>
               </SoapField>
 
               <div className="flex gap-3 pt-2 border-t border-gray-100">

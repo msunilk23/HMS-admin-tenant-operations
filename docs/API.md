@@ -222,6 +222,36 @@ Endpoints:
   by mode and by user, and the count of shifts still open.
 - Open, close and reopen are audited (`OPEN`, `CLOSE`, `REOPEN` on resource `cashier_shift`).
 
+## Patient allergies, free follow-ups and the prescription PDF (A-17)
+
+- **Allergies** (`patient_allergies`): `GET /api/v1/patient-allergies/patient/{patient_id}?include_inactive=`
+  (nurse, doctor, pharmacist, receptionist, hospital_admin); `POST /api/v1/patient-allergies`
+  `{patient_id, allergen, allergy_type: drug|food|other, reaction?, severity: mild|moderate|severe|unknown}` → 201
+  (nurse, doctor, hospital_admin; 409 when the allergen is already active for the patient, case-insensitive);
+  `PATCH /api/v1/patient-allergies/{id}` `{allergy_type?, reaction?, severity?}`;
+  `POST /api/v1/patient-allergies/{id}/inactivate` `{reason}`. All audited (`patient_allergy`). Rows are never
+  deleted. Free text in `vitals.allergies` was copied by the migration with `source: "vitals"`.
+- **Banner**: `GET /api/v1/patient-allergies/banner/visit/{visit_id}` and `/banner/patient/{patient_id}` →
+  `{allergies, known_no_allergies, alerts, follow_up_of_visit_id}` (`known_no_allergies` from the latest vitals, only
+  when no allergy is recorded; `alerts` = active clinical alerts). `GET /api/v1/visits/{id}` adds `allergies`,
+  `known_no_allergies` and `follow_up_of_visit_id`.
+- **Free follow-up rule**: doctors carry `free_follow_up_days` (default 7, 0 = off) and `free_follow_up_visits`
+  (default 1), set with `PATCH /api/v1/doctors/{id}`. Walk-in (`POST /api/v1/queue`) and appointment check-in
+  (`POST /api/v1/appointments/{id}/checkin`) apply it on the server: a revisit to the same doctor within the window
+  of the last paid visit is free until that visit's free revisits are used; the visit gets `follow_up_of_visit_id`.
+  `waive_fee: true` is now only a request: when the rule does not allow it the call fails with **422**
+  `"Not eligible for a free follow-up: …"`. `GET /api/v1/follow-ups/eligibility?patient_id=&doctor_id=` previews
+  the decision `{eligible, reason, window_days, free_visits, used, index_visit_id, index_visit_date, days_since}`.
+- **Book follow-up**: `POST /api/v1/follow-ups/book` `{visit_id, slot_time?}` (the visit's doctor, receptionist,
+  hospital_admin) books an appointment with the same doctor on the consultation's saved `follow_up_date` (first
+  free slot unless `slot_time` is given; 422 without a follow-up date, 409 when the day is full).
+- **Prescription PDF** now carries the consultation captured at completion: vitals, allergies, chief complaint,
+  history, examination, diagnosis (ICD-10), advice/instructions, lab tests ordered and the follow-up date
+  (`clinical` in the snapshot; earlier snapshots are unchanged).
+- **Patient copy setting**: `GET|PUT /api/v1/settings/clinical-documents` `{show_diagnosis_on_patient_copy}`
+  (PUT: hospital_admin, audited; default true). When false, the WhatsApp/SMS link sends a separate
+  `prescription_patient` document without the diagnosis; the hospital's copy is unchanged.
+
 ## Public and field APIs (A-08)
 
 Three route groups, each accepting only its own kind of bearer token (the middleware answers `403` for the wrong

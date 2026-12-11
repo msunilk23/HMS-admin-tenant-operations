@@ -5,6 +5,7 @@
  */
 import { useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import ClinicalDocumentSettingsCard from './ClinicalDocumentSettingsCard'
 import { Check, Palette, UploadCloud } from 'lucide-react'
 import { tenantService } from '@/services/tenantService'
 import { generateSuggestedPalettes, hslToCssValue, hexToHslColor, type SuggestedPalette } from '@/lib/colorTheme'
@@ -167,6 +168,8 @@ export default function BrandingPage() {
           ))}
         </div>
       </section>
+
+      <ClinicalDocumentSettingsCard />
 
       {toast && (
         <div

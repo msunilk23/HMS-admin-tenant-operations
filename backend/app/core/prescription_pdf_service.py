@@ -12,7 +12,7 @@ def canonical_prescription_snapshot(prescription: dict) -> dict:
     Built entirely from immutable clinical facts captured at finalize time
     (never re-derived from current/mutable medicine-master rows later).
     """
-    return {
+    snapshot = {
         "prescription": {
             "id": str(prescription["id"]),
             "visit_id": str(prescription["visit_id"]),
@@ -33,6 +33,68 @@ def canonical_prescription_snapshot(prescription: dict) -> dict:
             "name": prescription.get("doctor_name"),
         },
     }
+    # A-17: consultation content (diagnosis, history, vitals, allergies, lab tests, follow-up). Only present in
+    # snapshots taken from A-17 on, so earlier snapshots keep their checksum.
+    if prescription.get("clinical") is not None:
+        snapshot["clinical"] = prescription["clinical"]
+    return snapshot
+
+
+def _fmt_vitals(vitals: dict) -> str:
+    parts = []
+    if vitals.get("bp_systolic") and vitals.get("bp_diastolic"):
+        parts.append(f"BP {vitals['bp_systolic']}/{vitals['bp_diastolic']} mmHg")
+    for key, label, unit in (("pulse", "Pulse", "/min"), ("temperature", "Temp", " °C"),
+                             ("respiratory_rate", "RR", "/min"), ("spo2", "SpO2", "%"), ("weight", "Wt", " kg"),
+                             ("height", "Ht", " cm"), ("bmi", "BMI", ""), ("blood_glucose", "Glucose", " mg/dL"),
+                             ("pain_score", "Pain", "/10")):
+        if vitals.get(key) is not None:
+            parts.append(f"{label} {vitals[key]}{unit}")
+    return ", ".join(parts)
+
+
+def _clinical_story(clinical: dict, styles, Paragraph, Spacer) -> list:
+    from xml.sax.saxutils import escape
+
+    story = []
+
+    def line(label: str, value) -> None:
+        if value:
+            story.append(Paragraph(f"<b>{escape(label)}:</b> {escape(str(value))}", styles["Normal"]))
+
+    vitals = _fmt_vitals(clinical.get("vitals") or {})
+    line("Vitals", vitals)
+    allergies = clinical.get("allergies") or []
+    if allergies:
+        line("Allergies", "; ".join(
+            a["allergen"] + (f" ({a['reaction']})" if a.get("reaction") else "")
+            + (f" [{a['severity']}]" if a.get("severity") and a["severity"] != "unknown" else "")
+            for a in allergies))
+    elif clinical.get("known_no_allergies"):
+        line("Allergies", "No known allergies")
+    line("Chief complaint", clinical.get("chief_complaint"))
+    line("History", clinical.get("history"))
+    line("Examination", clinical.get("examination"))
+    if not clinical.get("diagnosis_hidden"):
+        line("Diagnosis", "; ".join(
+            " ".join(p for p in (d.get("code"), d.get("description")) if p) for d in clinical.get("diagnosis") or []))
+    if story:
+        story.append(Spacer(1, 10))
+    return story
+
+
+def _clinical_footer(clinical: dict, styles, Paragraph, Spacer) -> list:
+    from xml.sax.saxutils import escape
+
+    story = []
+    if clinical.get("lab_tests"):
+        story.append(Paragraph("<b>Lab tests ordered:</b> " + escape(", ".join(clinical["lab_tests"])),
+                               styles["Normal"]))
+    if clinical.get("follow_up_date"):
+        story.append(Paragraph(f"<b>Follow-up date:</b> {escape(clinical['follow_up_date'])}", styles["Normal"]))
+    if story:
+        story.insert(0, Spacer(1, 10))
+    return story
 
 
 def build_prescription_pdf(snapshot: dict) -> bytes:
@@ -66,6 +128,8 @@ def build_prescription_pdf(snapshot: dict) -> bytes:
     story.append(Paragraph(f"Doctor: {doctor.get('name') or '-'}", styles["Normal"]))
     story.append(Paragraph(f"Status: {rx.get('status')}", styles["Normal"]))
     story.append(Spacer(1, 10))
+    clinical = snapshot.get("clinical") or {}
+    story.extend(_clinical_story(clinical, styles, Paragraph, Spacer))
 
     rows = [["Medicine", "Dose", "Frequency", "Duration"]]
     for m in rx.get("medicines") or []:
@@ -93,6 +157,7 @@ def build_prescription_pdf(snapshot: dict) -> bytes:
     if rx.get("instructions"):
         story.append(Spacer(1, 10))
         story.append(Paragraph(f"Instructions: {rx['instructions']}", styles["Normal"]))
+    story.extend(_clinical_footer(clinical, styles, Paragraph, Spacer))
 
     doc.build(story)
     return buf.getvalue()

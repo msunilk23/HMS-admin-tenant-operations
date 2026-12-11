@@ -17,6 +17,7 @@ import { z } from 'zod'
 import { format, addDays, subDays, parseISO } from 'date-fns'
 import { appointmentService, doctorService, departmentService, billingService } from '@/services/clinicalService'
 import { patientService } from '@/services/patientService'
+import { useFollowUpEligibility } from '@/services/patientClinicalService'
 import { useWebSocket } from '@/hooks/useWebSocket'
 import { RegisterPatientModal } from '@/components/shared/RegisterPatientModal'
 import type { Appointment, AppointmentSlot, Doctor, Patient, Department } from '@/types/common'
@@ -84,7 +85,6 @@ function CheckInConfirmModal({
 }) {
   const qc = useQueryClient()
   const navigate = useNavigate()
-  const [waiveFee, setWaiveFee] = useState(false)
   const [payMode, setPayMode] = useState<'cash' | 'online'>('cash')
   const [payError, setPayError] = useState('')
 
@@ -103,7 +103,10 @@ function CheckInConfirmModal({
   )
   const lastVisit = pastVisits.length > 0 ? new Date(pastVisits[0].visit_date) : null
   const daysDiff = lastVisit ? Math.floor((today.getTime() - new Date(lastVisit).setHours(0, 0, 0, 0)) / 86400000) : null
-  const isFollowUp = daysDiff !== null && daysDiff <= 7
+  // A-17: the server applies the doctor's free follow-up rule at check-in; this is its preview.
+  const { data: followUp } = useFollowUpEligibility(appt.patient_id, appt.doctor_id)
+  const waiveFee = fee > 0 && !!followUp?.eligible
+  const isFollowUp = waiveFee
   const lastVisitLabel = lastVisit
     ? `${lastVisit.toLocaleDateString('en-GB')} (${daysDiff === 0 ? 'today' : daysDiff === 1 ? '1 day ago' : `${daysDiff} days ago`})`
     : null
@@ -120,11 +123,11 @@ function CheckInConfirmModal({
   })
 
   const checkinMut = useMutation({
-    mutationFn: () => appointmentService.checkin(appt.id, waiveFee),
+    mutationFn: () => appointmentService.checkin(appt.id, false),
     onSuccess: (res) => {
       qc.invalidateQueries({ queryKey: ['appointments'] })
       qc.invalidateQueries({ queryKey: ['queue'] })
-      if (!res.needs_payment || waiveFee) {
+      if (!res.needs_payment) {
         // No fee / waived — straight to queue
         onClose()
         navigate('/queue?tab=consultation')
@@ -169,22 +172,12 @@ function CheckInConfirmModal({
             )}
           </div>
 
-          {/* Follow-up waiver */}
-          {fee > 0 && isFollowUp && (
-            <label className="flex items-start gap-3 bg-green-50 border border-green-200 rounded-xl px-4 py-3 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={waiveFee}
-                onChange={e => setWaiveFee(e.target.checked)}
-                className="mt-0.5 accent-green-600 w-4 h-4"
-              />
-              <div>
-                <p className="text-sm font-medium text-green-800">Waive consultation fee</p>
-                <p className="text-xs text-green-700 mt-0.5">
-                  Last visit was {daysDiff} {daysDiff === 1 ? 'day' : 'days'} ago — follow-up within 7 days is free.
-                </p>
-              </div>
-            </label>
+          {/* Free follow-up (A-17: decided by the doctor's rule on the server) */}
+          {waiveFee && (
+            <div className="bg-green-50 border border-green-200 rounded-xl px-4 py-3">
+              <p className="text-sm font-medium text-green-800">Free follow-up — no consultation fee</p>
+              <p className="text-xs text-green-700 mt-0.5">{followUp?.reason}</p>
+            </div>
           )}
 
           {/* Payment mode toggle */}

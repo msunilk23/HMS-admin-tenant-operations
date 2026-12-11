@@ -72,3 +72,5 @@ class Visit(Base, TimestampMixin):
     billing_completed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     # A-13: rate plan this encounter is priced under (the patient's plan at registration, else the default).
     rate_plan_id: Mapped[Optional[uuid.UUID]] = mapped_column(ForeignKey("rate_plans.id"))
+    # A-17: set when this visit is a free follow-up of an earlier paid visit (fee waived by the doctor's rule)
+    follow_up_of_visit_id: Mapped[Optional[uuid.UUID]] = mapped_column(ForeignKey("visits.id"), nullable=True, index=True)

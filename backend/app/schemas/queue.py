@@ -13,7 +13,7 @@ class QueueTokenCreate(BaseModel):
     queue_type: str = "registration"   # registration | vitals | consultation | pharmacy | billing
     priority: Literal["normal", "senior_citizen", "pregnant", "disabled", "urgent", "emergency"] = "normal"
     priority_reason: Optional[str] = None
-    waive_fee: bool = False            # True = follow-up within 7 days, skip invoice/Razorpay
+    waive_fee: bool = False            # A-17: optional; the doctor's free follow-up rule decides (422 if not eligible)
     # A-09: a walk-in (doctor, no appointment) for a session whose slots and overflow are full is
     # refused (409 walkin_session_full) unless the receptionist gives a reason; the override is audited.
     walkin_override_reason: Optional[str] = Field(None, max_length=500)

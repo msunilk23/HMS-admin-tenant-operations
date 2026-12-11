@@ -17,13 +17,15 @@ from app.models.tenant.prescription import Prescription
 from app.models.tenant.queue_token import QueueToken
 from app.models.tenant.visit import Visit, VisitStatus
 from app.core.prescription_pdf_service import canonical_prescription_snapshot
+from app.services.prescription_clinical import clinical_sections
 from app.services.appointment_lifecycle import complete_linked_appointment
 from app.services.audit_service import record_audit
 from app.services.patient_routing import ensure_route
 from app.services.visit_workflow import VisitTransitionSource, VisitWorkflowService
 
 
-def _document_snapshot(prescription: Prescription, visit: Visit, patient: Patient | None, doctor: Doctor | None) -> dict:
+def _document_snapshot(prescription: Prescription, visit: Visit, patient: Patient | None, doctor: Doctor | None,
+                       clinical: dict | None = None) -> dict:
     medicines = [{
         "medicine": item.medicine,
         "name_snapshot": item.medicine,
@@ -51,6 +53,7 @@ def _document_snapshot(prescription: Prescription, visit: Visit, patient: Patien
         "doctor_id": doctor.id if doctor else prescription.doctor_id,
         "doctor_name": doctor.full_name if doctor else None,
         "version": prescription.version,
+        "clinical": clinical,   # A-17: consultation content for the PDF
     })
 
 
@@ -97,6 +100,6 @@ async def complete_consultation(session: AsyncSession, visit_id: uuid.UUID, curr
         if not existing_request:
             patient = await session.get(Patient, visit.patient_id)
             doctor = await session.get(Doctor, prescription.doctor_id) if prescription.doctor_id else None
-            session.add(PrescriptionDocumentRequest(id=uuid.uuid4(), prescription_id=prescription.id, visit_id=visit.id, snapshot_json=_document_snapshot(prescription, visit, patient, doctor), status="PENDING_GENERATION"))
+            session.add(PrescriptionDocumentRequest(id=uuid.uuid4(), prescription_id=prescription.id, visit_id=visit.id, snapshot_json=_document_snapshot(prescription, visit, patient, doctor, await clinical_sections(session, visit)), status="PENDING_GENERATION"))
     record_audit(session, current_user=current_user, action="UPDATE", resource_type="consultation_completion", resource_id=consultation.id, patient_id=visit.patient_id, visit_id=visit.id, new_value={"visit_status": visit.status, "route_id": str(route.id)})
     return visit, route

@@ -32,6 +32,7 @@ from app.models.tenant.visit import Visit, VisitStatus
 from app.schemas.queue import CancelTokenRequest, QueueTokenCreate, QueueTokenRead, QueueTokenStatusUpdate, QueueTokenUpdate
 from app.schemas.queue_summary import QueueStageSummary, QueueSummaryRead
 from app.services.audit_service import record_audit
+from app.services import follow_up
 from app.services.invoice_lines import registration_bill
 from app.services.queue_sla import queue_stage_summary
 from app.services.appointment_status import actor_id, can_transition, set_status
@@ -183,7 +184,15 @@ async def issue_token(
     fee = (await tariff.consultation_fee(session, doctor, rate_plan_id=visit_rate_plan_id,
                                          facility_id=visit_facility_id, on=await tariff.tenant_today(session))
            if doctor else Decimal("0"))
-    needs_payment = fee > 0 and not payload.waive_fee
+    # A-17: the doctor's free follow-up rule decides the waiver; the client flag can no longer force one.
+    try:
+        follow = await follow_up.apply_at_check_in(session, payload.patient_id, doctor,
+                                                   requested=payload.waive_fee and fee > 0, now=now)
+    except follow_up.FollowUpNotEligible as exc:
+        await session.rollback()
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    waive_fee = follow.eligible and fee > 0
+    needs_payment = fee > 0 and not waive_fee
 
     # Canonical OPD lifecycle — not billing state.
     visit = Visit(
@@ -198,6 +207,7 @@ async def issue_token(
         status=VisitStatus.REGISTERED.value,
         arrived_at=now,
         registered_at=now,
+        follow_up_of_visit_id=follow.index_visit_id if waive_fee else None,
     )
     session.add(visit)
     # Flush visit so its PK exists in the DB before invoice FK references it
@@ -228,7 +238,7 @@ async def issue_token(
         })
 
     # A-14: open the visit's consolidated bill with the consultation line (or a ₹0 paid bill for a waived follow-up)
-    invoice = await registration_bill(session, visit, doctor, fee, waive_fee=payload.waive_fee,
+    invoice = await registration_bill(session, visit, doctor, fee, waive_fee=waive_fee,
                                       uhid=patient.uhid, now=now)
 
     await session.commit()

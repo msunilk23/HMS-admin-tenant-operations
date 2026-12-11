@@ -270,6 +270,9 @@ async def update_doctor(
     if not doctor:
         raise HTTPException(status_code=404, detail="Doctor not found")
     changes = payload.model_dump(exclude_unset=True)
+    for field in ("free_follow_up_days", "free_follow_up_visits"):  # A-17: NOT NULL rule fields
+        if field in changes and changes[field] is None:
+            changes.pop(field)
     for field, value in changes.items():
         setattr(doctor, field, value)
     if changes.keys() & {"consultation_fee", "full_name", "is_active"}:

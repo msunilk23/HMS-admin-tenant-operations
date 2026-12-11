@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ConsultationPage from './ConsultationPage'
 import { visitService, vitalsService, consultationService, type ConsultationCreate } from '@/services/visitService'
 import { patientService } from '@/services/patientService'
-import { clinicalAlertService } from '@/services/clinicalAlertService'
+import { patientClinicalService } from '@/services/patientClinicalService'
 import { masterDataService } from '@/services/masterDataService'
 import type { Visit } from '@/types/common'
 
@@ -24,8 +24,8 @@ vi.mock('@/services/visitService', () => ({
 vi.mock('@/services/patientService', () => ({
   patientService: { getHistory: vi.fn() },
 }))
-vi.mock('@/services/clinicalAlertService', () => ({
-  clinicalAlertService: { listForPatient: vi.fn() },
+vi.mock('@/services/patientClinicalService', () => ({
+  patientClinicalService: { banner: vi.fn(), addAllergy: vi.fn(), bookFollowUp: vi.fn() },
 }))
 vi.mock('@/services/masterDataService', () => ({
   masterDataService: { searchIcd10: vi.fn() },
@@ -73,7 +73,7 @@ beforeEach(() => {
   mockedVitalsService.get.mockResolvedValue(null as never)
   mockedConsultationService.get.mockResolvedValue(null as never)
   mockedPatientService.getHistory.mockResolvedValue([])
-  vi.mocked(clinicalAlertService.listForPatient).mockResolvedValue([])
+  vi.mocked(patientClinicalService.banner).mockResolvedValue({ patient_id: 'p', allergies: [], alerts: [] })
   vi.mocked(masterDataService.searchIcd10).mockResolvedValue([])
 })
 afterEach(cleanup)

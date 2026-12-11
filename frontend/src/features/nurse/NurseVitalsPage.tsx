@@ -485,7 +485,7 @@ export default function NurseVitalsPage() {
                   </button>
                   {selectedVisit?.id === v.id && (
                     <form onSubmit={event => event.preventDefault()} className="px-5 pb-5 pt-3 bg-blue-50 border-t border-blue-100 space-y-4">
-                      <ClinicalAlertBanner patientId={v.patient_id} />
+                      <ClinicalAlertBanner patientId={v.patient_id} canEdit />
                       {isCompletedAlready && (
                         <div className="bg-green-50 border border-green-200 rounded-lg px-4 py-3 text-sm text-green-700">
                           Pre-vitals already completed for this visit and sent to the doctor.

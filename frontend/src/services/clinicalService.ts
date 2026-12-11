@@ -164,6 +164,8 @@ export const doctorService = {
     qualification: string
     experience_years: number
     is_active: boolean
+    free_follow_up_days: number
+    free_follow_up_visits: number
   }>) => apiClient.patch<Doctor>(`/doctors/${id}`, data).then(r => r.data),
 
   resetPassword: (doctorId: string, reason: string, sendVia: 'sms' | 'whatsapp' | 'none') =>
