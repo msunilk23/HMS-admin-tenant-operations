@@ -99,6 +99,18 @@ async def public_billing_config(
     return {"razorpay_key_id": keys.key_id if keys else ""}
 
 
+_PAYMENTS_NOT_CONFIGURED = "Payments not configured: this hospital has no active Razorpay connection."
+
+
+@router.get("/config")
+async def billing_config(
+    session: AsyncSession = Depends(get_session),
+    current_user: dict = Depends(require_role("pharmacist", "receptionist", "billing_officer", "nurse", "hospital_admin")),
+):
+    """Same as ``/public-config``, at the path older clients used (A-39). Staff only; it was unauthenticated."""
+    return await public_billing_config(session=session, current_user=current_user)
+
+
 @router.get("", response_model=List[InvoiceRead])
 async def list_invoices(
     visit_id: uuid.UUID | None = None,
@@ -615,7 +627,7 @@ async def sync_razorpay_payment(
 
     keys = await tenant_razorpay_keys(session, current_user.get("tenant_schema"))
     if keys is None:
-        raise HTTPException(status_code=400, detail="Razorpay is not configured for this hospital")
+        raise HTTPException(status_code=409, detail=_PAYMENTS_NOT_CONFIGURED)
     payment = await asyncio.to_thread(fetch_order_payments, order_id=invoice.razorpay_order_id,
                                       key_id=keys.key_id, key_secret=keys.key_secret)
     if not payment:
@@ -670,10 +682,7 @@ async def resend_pos_request(
     keys = await tenant_razorpay_keys(session, tenant)
     if keys is None:
         logger.error("Razorpay payment requested but no Razorpay connection is configured for tenant %s", tenant)
-        raise HTTPException(
-            status_code=500,
-            detail="Razorpay payment gateway is not configured. Contact administrator."
-        )
+        raise HTTPException(status_code=409, detail=_PAYMENTS_NOT_CONFIGURED)
     
     broadcast_payload = {
         "event": "payment_request",

@@ -56,12 +56,13 @@ connection is used; if a hospital has both, LIVE wins over TEST.
   and send the POS `payment_request` with the hospital's `razorpay_key_id`. Without a Razorpay connection (or,
   for walk-ins, without the `razorpay` feature) registration still succeeds: no order and no POS request are
   made, and the draft invoice stays open for payment at the counter.
-- `GET /api/v1/billing/public-config` returns the hospital's key ID (`""` when not set up).
-- `POST /api/v1/billing/{invoice_id}/sync-payment` uses the hospital's keys; 400 when Razorpay is not configured.
-- `POST /api/v1/billing/{invoice_id}/resend-pos` and the pharmacy online-payment request answer 500 "Razorpay
-  payment gateway is not configured" when the hospital has no Razorpay connection.
-- Removed: `GET /api/v1/billing/config` (unauthenticated, no tenant, unused by the frontend; it always failed after
-  the server-level keys were removed).
+- `GET /api/v1/billing/public-config` returns the hospital's key ID (`""` when not set up). `GET
+  /api/v1/billing/config` returns the same and is kept for older clients; both need a staff token (401 without
+  one; it used to be unauthenticated) (A-39).
+- `POST /api/v1/billing/{invoice_id}/sync-payment` and `POST /api/v1/billing/{invoice_id}/resend-pos` answer
+  **409** "Payments not configured" when the hospital has no active Razorpay connection (A-39).
+- The pharmacy online-payment request still creates the invoice without a Razorpay order in that case (follow-up).
+- There is no server-wide Razorpay fallback: `RAZORPAY_*` settings were removed (e54c9da).
 - Walk-in billing timestamps are recorded on the visit (`billing_started_at`; also `billing_completed_at` for a
   waived follow-up), not on the invoice.
 
