@@ -150,7 +150,7 @@ def _token(user_id: uuid.UUID, tenant_id: uuid.UUID, role: str) -> str:
     })
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="module")
 async def test_hospital_admin_can_update_branding_colors(app_client):
     token = _token(app_client["admin_id"], app_client["tenant_id"], "hospital_admin")
     response = await app_client["client"].patch(
@@ -164,7 +164,7 @@ async def test_hospital_admin_can_update_branding_colors(app_client):
     assert body["secondary_color"] == "#abcdef"
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="module")
 async def test_update_branding_rejects_malformed_hex_color(app_client):
     token = _token(app_client["admin_id"], app_client["tenant_id"], "hospital_admin")
     response = await app_client["client"].patch(
@@ -175,7 +175,7 @@ async def test_update_branding_rejects_malformed_hex_color(app_client):
     assert response.status_code == 422
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="module")
 async def test_non_admin_tenant_role_is_forbidden_from_updating_branding(app_client):
     token = _token(app_client["nurse_id"], app_client["tenant_id"], "nurse")
     response = await app_client["client"].patch(
@@ -186,7 +186,7 @@ async def test_non_admin_tenant_role_is_forbidden_from_updating_branding(app_cli
     assert response.status_code == 403
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="module")
 async def test_hospital_admin_can_upload_logo_and_colors_are_extracted(app_client):
     token = _token(app_client["admin_id"], app_client["tenant_id"], "hospital_admin")
     files = {"file": ("logo.png", _png_bytes(color=(220, 20, 60)), "image/png")}
@@ -201,7 +201,7 @@ async def test_hospital_admin_can_upload_logo_and_colors_are_extracted(app_clien
     assert body["primary_color"].lower() == "#dc143c"
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="module")
 async def test_non_admin_tenant_role_is_forbidden_from_uploading_logo(app_client):
     token = _token(app_client["nurse_id"], app_client["tenant_id"], "nurse")
     files = {"file": ("logo.png", _png_bytes(), "image/png")}
