@@ -8,6 +8,7 @@ from typing import Optional
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.core.config import settings
+from app.core.health import write_worker_heartbeat
 from app.worker.jobs import default_jobs
 from app.services.notification_delivery import NotificationDelivery
 from app.services.disruptions import DisruptionReplyHandler
@@ -41,6 +42,7 @@ class Worker:
     async def run(self, stop_event: asyncio.Event) -> None:
         logger.info("HMS worker started")
         while not stop_event.is_set():
+            await write_worker_heartbeat()   # read by /health/ready (A-40)
             claimed = 0
             try:
                 claimed = await self.run_cycle()

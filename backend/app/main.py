@@ -3,7 +3,9 @@ import logging
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
+from app.core import health
 from app.core.config import settings
 from app.core.secret_store import initialize_secret_store
 from app.core.uploads import PublicUploads, get_uploads_dir
@@ -38,13 +40,18 @@ async def lifespan(app: FastAPI):
     await stop_redis_subscriber()
 
 
+def api_docs_settings(environment: str, expose_api_docs: bool) -> dict:
+    """Swagger, ReDoc and the OpenAPI schema are off in production unless EXPOSE_API_DOCS=true (A-40)."""
+    if environment.lower() == "production" and not expose_api_docs:
+        return {"docs_url": None, "redoc_url": None, "openapi_url": None}
+    return {"docs_url": "/api/docs", "redoc_url": "/api/redoc", "openapi_url": "/api/openapi.json"}
+
+
 app = FastAPI(
     title="Smart Hospital — OPD API",
     version="1.0.0",
-    docs_url="/api/docs",
-    redoc_url="/api/redoc",
-    openapi_url="/api/openapi.json",
     lifespan=lifespan,
+    **api_docs_settings(settings.ENVIRONMENT, settings.EXPOSE_API_DOCS),
 )
 
 # CORS
@@ -78,4 +85,16 @@ app.mount("/uploads", PublicUploads(directory=str(get_uploads_dir())), name="upl
 
 @app.get("/health", tags=["health"])
 async def health_check():
+    """Liveness: the API process answers."""
     return {"status": "ok", "service": "hospital-opd-api"}
+
+
+@app.get("/health/ready", tags=["health"])
+async def readiness_check():
+    """Readiness: PostgreSQL, Redis and the worker heartbeat. 503 names the failing components."""
+    checks = await health.readiness()
+    failing = [name for name, result in checks.items() if result != "ok"]
+    if failing:
+        return JSONResponse(status_code=503, content={"status": "not_ready", "failing": failing, "checks": checks})
+    return {"status": "ready", "checks": checks}
+

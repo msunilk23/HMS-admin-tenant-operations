@@ -31,7 +31,8 @@ cd infra
 docker compose up -d
 
 docker compose ps
-curl http://localhost:8000/health
+curl http://localhost:8000/health        # liveness
+curl http://localhost:8000/health/ready  # readiness: PostgreSQL, Redis, worker heartbeat
 ```
 
 The backend entrypoint runs schema initialization. For an explicit migration run from the backend environment:
@@ -64,7 +65,15 @@ docker compose config
 docker compose build
 ```
 
-Run migration and deployment checks against disposable PostgreSQL/Redis services. Do not use production data for migration experiments. Verify `/health`, `/api/docs`, login, tenant feature enforcement, WebSocket connectivity, and a complete OPD encounter before release.
+Run migration and deployment checks against disposable PostgreSQL/Redis services. Do not use production data for migration experiments. Verify `/health/ready` returns 200 (PostgreSQL, Redis and the worker are up), login, tenant feature enforcement, WebSocket connectivity, and a complete OPD encounter before release.
+
+## Health checks (A-40)
+
+Point load balancer, uptime monitor and deploy health checks at `GET /health/ready`, not `/health`.
+`/health` only shows the API process is alive; `/health/ready` returns 503 and the failing component names
+(`database`, `redis`, `worker`) when PostgreSQL or Redis is unreachable or the worker has stopped writing its
+heartbeat. nginx proxies both through the existing `location /health` block. In production, `/api/docs`,
+`/api/redoc` and `/api/openapi.json` are off unless `EXPOSE_API_DOCS=true` is set in `.env`.
 
 ## Operational safety
 

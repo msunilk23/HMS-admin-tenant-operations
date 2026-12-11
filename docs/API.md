@@ -5,7 +5,7 @@
 - Development API: `http://localhost:8000`
 - OpenAPI JSON: `/api/openapi.json`
 - Swagger UI: `/api/docs`
-- Health: `/health`
+- Health: `/health` (liveness), `/health/ready` (readiness; see below)
 - Static uploads: `/uploads/tenant-logos/...` only. Nothing else under the uploads directory is served (A-05a);
   patient documents are available only through staff endpoints or signed links (`/api/public/v1/documents/{token}`).
 
@@ -483,6 +483,17 @@ All `hospital_admin` only; the tenant comes from the caller's token. Create and 
   `last_seen_at`, `revoked_at`. Never returns the credential.
 - `POST /api/v1/tenants/kiosk-devices/{id}/revoke` — deactivates the device; new connections with its
   credential are refused immediately. Idempotent. Unknown or other-tenant id → `404`.
+
+## Health and readiness (A-40)
+
+- `GET /health` — liveness. `200 {"status": "ok"}` whenever the API process answers.
+- `GET /health/ready` — readiness, no auth. Checks PostgreSQL (`SELECT 1`), Redis (`PING`) and the worker
+  heartbeat (the worker writes `hms:worker:heartbeat` to Redis every loop with a TTL of
+  `max(30, 10 × WORKER_POLL_INTERVAL_SECONDS)` seconds). `200 {"status": "ready", "checks": {...}}` when all
+  pass; `503 {"status": "not_ready", "failing": ["redis", "worker"], "checks": {...}}` otherwise. Only component
+  names are returned, never error details.
+- `/api/docs`, `/api/redoc` and `/api/openapi.json` are disabled (404) when `ENVIRONMENT=production`, unless
+  `EXPOSE_API_DOCS=true`. They stay on in development, test and CI.
 
 ## Error conventions
 
