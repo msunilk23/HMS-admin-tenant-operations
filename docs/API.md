@@ -170,6 +170,35 @@ Endpoints:
   GST %, CGST, SGST, IGST and amount per line, and a GST summary by rate. Documents finalized before A-14 are
   unchanged.
 
+## Discount approval, cancellation and credit notes (A-15)
+
+- **Discount limits** per role: `GET /api/v1/billing/discount-limits`; `PUT /api/v1/billing/discount-limits/{role}`
+  `{max_percent, max_amount}` (hospital_admin; audited). No row = 0, so every discount by that role needs approval;
+  `hospital_admin` is never limited. The check is cumulative (the bill's existing discount + the new one), against
+  both the percent of the bill's gross and the amount.
+- `POST /api/v1/billing/{invoice_id}/discount-requests` `{amount | percent, reason}` → within the caller's limit the
+  discount is applied at once (`status: APPROVED`); above it the request is `PENDING`. One pending discount request
+  per bill (409). Discounts are spread over the lines in proportion to their net and GST is recomputed; a discount
+  may not take the bill below what has been paid (409). Pharmacy dispense invoices cannot be discounted.
+- `POST /api/v1/billing` with a `discount` above the caller's limit → 403 (add the charges, then request it).
+- `GET /api/v1/billing/approval-requests?status=PENDING&invoice_id=` — discount and cancellation requests.
+- `POST /api/v1/billing/approval-requests/{id}/approve|reject` `{note}` (billing_officer, hospital_admin). The
+  requester cannot decide their own request (403); a discount needs an approver whose own limit covers it; a
+  cancellation needs a hospital admin.
+- **Cancellation** `POST /api/v1/billing/{id}/cancel` `{reason}` (required, 422 when blank): only when nothing has
+  been collected (else 409, use a credit note). hospital_admin cancels at once and is recorded as approver; a
+  billing officer gets **202** `{"approval_request": {...}}`. Pharmacy dispense invoices keep their own permission
+  and are cancelled at once. `InvoiceRead` adds `cancelled_at`, `cancelled_by`, `cancel_reason`,
+  `cancel_approved_by`, `refunded_amount`. A cancelled bill and its lines are immutable (database triggers).
+- **Credit notes** `POST /api/v1/billing/{id}/credit-notes` `{reason, lines?: [{invoice_line_id, amount}]}` on a
+  fully paid bill: per line up to what is still creditable, or (no `lines`) everything still refundable. Each line
+  carries the original GST in proportion (`taxable + CGST + SGST + IGST = total`); numbered `CN-000001` per
+  hospital; paired with one refund of the same amount (`refunds.credit_note_id`). When all collected money has
+  been refunded the bill becomes `refunded`. `GET /api/v1/billing/{id}/credit-notes` lists them.
+  `POST /api/v1/billing/{id}/refund` (full refund) now issues a credit note for the refundable amount.
+- Every step is audited (`DISCOUNT`, `REQUEST_DISCOUNT`, `APPROVE_*`, `REJECT_*`, `REQUEST_CANCEL`, `CANCEL`,
+  `CREDIT_NOTE`, `REFUND`).
+
 ## Public and field APIs (A-08)
 
 Three route groups, each accepting only its own kind of bearer token (the middleware answers `403` for the wrong

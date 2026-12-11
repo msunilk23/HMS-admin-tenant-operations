@@ -45,7 +45,30 @@ export const prescriptionService = {
     apiClient.get<Prescription>(`/prescriptions/${visitId}`).then(r => r.data),
 }
 
+export interface BillingApprovalRequest {
+  id: string
+  invoice_id: string
+  kind: 'DISCOUNT' | 'CANCELLATION'
+  status: 'PENDING' | 'APPROVED' | 'REJECTED'
+  amount?: string | null
+  percent?: string | null
+  reason: string
+  requested_role: string
+  requested_at: string
+  decision_note?: string | null
+}
+
 export const billingService = {
+  listApprovals: (status = 'PENDING') =>
+    apiClient.get<BillingApprovalRequest[]>('/billing/approval-requests', { params: { status } }).then(r => r.data),
+
+  decideApproval: (id: string, approve: boolean, note?: string) =>
+    apiClient.post<BillingApprovalRequest>(`/billing/approval-requests/${id}/${approve ? 'approve' : 'reject'}`, { note })
+      .then(r => r.data),
+
+  requestDiscount: (invoiceId: string, data: { amount?: number; percent?: number; reason: string }) =>
+    apiClient.post<BillingApprovalRequest>(`/billing/${invoiceId}/discount-requests`, data).then(r => r.data),
+
   createInvoice: (data: InvoiceCreate) =>
     apiClient.post<Invoice>('/billing', data).then(r => r.data),
 

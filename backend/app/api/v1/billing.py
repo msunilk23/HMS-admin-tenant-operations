@@ -9,7 +9,9 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from typing import List
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import JSONResponse
 from fastapi.responses import Response
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -24,6 +26,10 @@ from app.services.razorpay_keys import tenant_razorpay_keys
 from app.db.engine import AsyncSessionLocal, get_session, tenant_schema_var
 from app.models.tenant.document import DOCUMENT_TYPE_INVOICE
 from app.models.tenant.invoice import (
+    BillingApprovalRequest,
+    CreditNote,
+    CreditNoteLine,
+    DiscountLimit,
     CLOSED_INVOICE_STATUSES,
     VISIT_BILL_SOURCE,
     Invoice,
@@ -38,6 +44,13 @@ from app.models.tenant.pharmacy_dispense import PharmacyDispense
 from app.models.tenant.visit import Visit
 from app.schemas.document import DocumentVersionRead
 from app.schemas.invoice import (
+    ApprovalDecision,
+    ApprovalRequestRead,
+    CreditNoteCreate,
+    CreditNoteRead,
+    DiscountLimitRead,
+    DiscountLimitWrite,
+    DiscountRequestCreate,
     InvoiceCreate,
     InvoiceLineRead,
     InvoicePayment,
@@ -46,7 +59,16 @@ from app.schemas.invoice import (
     RefundCreate,
     VisitStatement,
 )
-from app.services.invoice_lines import LineInput, add_lines, allocate_discount, invoice_lines, open_visit_bill, visit_statement
+from app.services import billing_controls
+from app.services.invoice_lines import (
+    LineInput,
+    add_lines,
+    allocate_discount,
+    compute_line,
+    invoice_lines,
+    open_visit_bill,
+    visit_statement,
+)
 from app.services.invoice_payments import PaymentRejected, apply_payment
 from app.services.outbox import emit_invoice_paid
 from app.services.document_service import (
@@ -304,6 +326,9 @@ async def create_invoice(
     try:
         allocate_discount(inputs, Decimal(str(payload.discount or 0)))
         bill = await open_visit_bill(session, visit, uhid=patient.uhid if patient else None)
+        gross_added = sum((compute_line(li).taxable_value + compute_line(li).discount for li in inputs), Decimal("0"))
+        await _controls(billing_controls.check_inline_discount(
+            session, bill, current_user, Decimal(str(payload.discount or 0)), gross_added))
         created = not bill.line_items
         added = await add_lines(session, bill, inputs)
     except ValueError as exc:
@@ -556,20 +581,16 @@ async def refund_invoice(
     session: AsyncSession = Depends(get_session),
     _: dict = Depends(require_role("billing_officer", "hospital_admin")),
 ):
-    invoice = await session.get(Invoice, invoice_id)
-    if not invoice:
-        raise HTTPException(status_code=404, detail="Invoice not found")
+    """Refund everything still refundable on a paid bill, through a credit note (A-15)."""
+    invoice = await _locked_invoice(session, invoice_id)
     if invoice.source == "pharmacy_dispense":
         await _require_pharmacy_permission(session, _, "PHARMACY_BILLING_PAYMENT")
     if invoice.status != "paid":
         raise HTTPException(status_code=400, detail="Only fully paid invoices can be refunded")
-    if payload.amount is not None and Decimal(str(payload.amount)) != Decimal(str(invoice.paid_amount)):
-        raise HTTPException(status_code=400, detail="Only full invoice refunds are supported")
-    session.add(Refund(
-        id=uuid.uuid4(), invoice_id=invoice.id, amount=invoice.paid_amount,
-        reason=payload.reason, refunded_at=datetime.now(timezone.utc),
-    ))
-    invoice.status = "refunded"
+    refundable = Decimal(str(invoice.paid_amount)) - Decimal(str(invoice.refunded_amount or 0))
+    if payload.amount is not None and Decimal(str(payload.amount)) != refundable:
+        raise HTTPException(status_code=400, detail="Only full invoice refunds are supported here; use a credit note for part of a bill")
+    note = await _controls(billing_controls.issue_credit_note(session, invoice, _, reason=payload.reason))
     record_audit(
         session,
         current_user=_,
@@ -577,8 +598,8 @@ async def refund_invoice(
         resource_type="invoice",
         resource_id=invoice.id,
         visit_id=invoice.visit_id,
-        old_value={"status": "paid", "paid_amount": invoice.paid_amount},
-        new_value={"status": "refunded", "refund_amount": invoice.paid_amount},
+        old_value={"status": "paid", "paid_amount": str(invoice.paid_amount)},
+        new_value={"status": invoice.status, "refund_amount": str(note.total), "credit_note": note.credit_note_number},
         reason=payload.reason,
     )
     await session.commit()
@@ -593,17 +614,29 @@ async def cancel_invoice(
     session: AsyncSession = Depends(get_session),
     current_user: dict = Depends(require_role("billing_officer", "hospital_admin")),
 ):
-    """Cancel an unpaid invoice and release any linked Pharmacy reservation."""
-    invoice = await session.get(Invoice, invoice_id)
-    if not invoice:
-        raise HTTPException(status_code=404, detail="Invoice not found")
+    """Cancel an unpaid invoice (reason required) and release any linked Pharmacy reservation.
+
+    A-15: a hospital admin cancels at once and is recorded as the approver. Anyone else files a cancellation
+    request (202, ``{"approval_request": ...}``) that a hospital admin approves. Pharmacy dispense invoices keep
+    their own permission (``PHARMACY_BILLING_CANCEL``) and are cancelled at once.
+    """
+    invoice = await _locked_invoice(session, invoice_id)
     if invoice.source == "pharmacy_dispense":
         await _require_pharmacy_permission(session, current_user, "PHARMACY_BILLING_CANCEL")
     if invoice.status in ("paid", "refunded"):
         raise HTTPException(status_code=409, detail="Paid invoices must use the refund workflow")
     if invoice.status == "cancelled":
         return invoice
+    if not (payload.reason or "").strip():
+        raise HTTPException(status_code=422, detail="A cancellation reason is required")
     old_status = invoice.status
+    if invoice.source != "pharmacy_dispense" and current_user.get("role") not in billing_controls.CANCEL_APPROVER_ROLES:
+        req = await _controls(billing_controls.request_cancellation(session, invoice, current_user, payload.reason.strip()))
+        record_audit(session, current_user=current_user, action="REQUEST_CANCEL", resource_type="invoice",
+                     resource_id=invoice.id, visit_id=invoice.visit_id, new_value={"approval_request_id": str(req.id)},
+                     reason=payload.reason)
+        await session.commit()
+        return JSONResponse(status_code=202, content={"approval_request": jsonable_encoder(ApprovalRequestRead.model_validate(req))})
 
     if invoice.pharmacy_dispense_id:
         dispense = await session.get(PharmacyDispense, invoice.pharmacy_dispense_id)
@@ -622,7 +655,11 @@ async def cancel_invoice(
             await session.rollback()
             raise HTTPException(status_code=409, detail=str(exc)) from exc
 
-    invoice.status = "cancelled"
+    user_id = uuid.UUID(str(current_user["sub"]))
+    try:
+        billing_controls.mark_cancelled(invoice, cancelled_by=user_id, approved_by=user_id, reason=payload.reason.strip())
+    except billing_controls.BillingControlError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
     record_audit(
         session,
         current_user=current_user,
@@ -810,3 +847,172 @@ async def razorpay_webhook(request: Request):
         status_code=410,
         detail="Use the tenant integration webhook endpoint configured for this provider connection",
     )
+
+
+# ── A-15: discounts, approvals, credit notes ──────────────────────────────────
+
+async def _locked_invoice(session: AsyncSession, invoice_id: uuid.UUID) -> Invoice:
+    invoice = await session.scalar(select(Invoice).where(Invoice.id == invoice_id).with_for_update())
+    if not invoice:
+        raise HTTPException(status_code=404, detail="Invoice not found")
+    return invoice
+
+
+async def _controls(coro):
+    try:
+        return await coro
+    except billing_controls.BillingControlError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+_BILLING_ROLES = ("receptionist", "billing_officer", "hospital_admin")
+
+
+@router.get("/discount-limits", response_model=List[DiscountLimitRead])
+async def list_discount_limits(
+    session: AsyncSession = Depends(get_session),
+    _: dict = Depends(require_role(*_BILLING_ROLES)),
+):
+    return (await session.execute(select(DiscountLimit).order_by(DiscountLimit.role))).scalars().all()
+
+
+@router.put("/discount-limits/{role}", response_model=DiscountLimitRead)
+async def set_discount_limit(
+    role: str,
+    payload: DiscountLimitWrite,
+    session: AsyncSession = Depends(get_session),
+    current_user: dict = Depends(require_role("hospital_admin")),
+):
+    if role in billing_controls.UNLIMITED_ROLES:
+        raise HTTPException(status_code=422, detail="A hospital admin has no discount limit")
+    row = await session.scalar(select(DiscountLimit).where(DiscountLimit.role == role))
+    old = {"max_percent": str(row.max_percent), "max_amount": str(row.max_amount)} if row else None
+    if row is None:
+        row = DiscountLimit(id=uuid.uuid4(), role=role)
+        session.add(row)
+    row.max_percent, row.max_amount = payload.max_percent, payload.max_amount
+    row.updated_by = uuid.UUID(str(current_user["sub"]))
+    record_audit(session, current_user=current_user, action="UPDATE", resource_type="discount_limit",
+                 resource_id=row.id, old_value=old,
+                 new_value={"role": role, "max_percent": str(payload.max_percent), "max_amount": str(payload.max_amount)})
+    await session.commit()
+    await session.refresh(row)
+    return row
+
+
+@router.post("/{invoice_id}/discount-requests", response_model=ApprovalRequestRead, status_code=status.HTTP_201_CREATED)
+async def request_invoice_discount(
+    invoice_id: uuid.UUID,
+    payload: DiscountRequestCreate,
+    session: AsyncSession = Depends(get_session),
+    current_user: dict = Depends(require_role(*_BILLING_ROLES)),
+):
+    """Discount within your limit: applied now (status APPROVED). Above it: PENDING until an approver decides."""
+    invoice = await _locked_invoice(session, invoice_id)
+    old = {"discount": str(invoice.discount), "total": str(invoice.total)}
+    req = await _controls(billing_controls.request_discount(session, invoice, current_user, amount=payload.amount,
+                                                            percent=payload.percent, reason=payload.reason))
+    record_audit(session, current_user=current_user,
+                 action="DISCOUNT" if req.status == "APPROVED" else "REQUEST_DISCOUNT",
+                 resource_type="invoice", resource_id=invoice.id, visit_id=invoice.visit_id, old_value=old,
+                 new_value={"approval_request_id": str(req.id), "amount": str(req.amount), "percent": str(req.percent),
+                            "status": req.status, "discount": str(invoice.discount), "total": str(invoice.total)},
+                 reason=payload.reason)
+    await session.commit()
+    await session.refresh(req)
+    return req
+
+
+@router.get("/approval-requests", response_model=List[ApprovalRequestRead])
+async def list_approval_requests(
+    status_filter: str | None = Query(default="PENDING", alias="status"),
+    invoice_id: uuid.UUID | None = None,
+    session: AsyncSession = Depends(get_session),
+    _: dict = Depends(require_role(*_BILLING_ROLES)),
+):
+    stmt = select(BillingApprovalRequest).order_by(BillingApprovalRequest.requested_at.desc())
+    if status_filter:
+        stmt = stmt.where(BillingApprovalRequest.status == status_filter.upper())
+    if invoice_id:
+        stmt = stmt.where(BillingApprovalRequest.invoice_id == invoice_id)
+    return (await session.execute(stmt.limit(200))).scalars().all()
+
+
+async def _decide(request_id: uuid.UUID, approve: bool, payload: ApprovalDecision, session: AsyncSession,
+                  current_user: dict) -> BillingApprovalRequest:
+    req = await session.scalar(select(BillingApprovalRequest).where(BillingApprovalRequest.id == request_id).with_for_update())
+    if req is None:
+        raise HTTPException(status_code=404, detail="Approval request not found")
+    invoice = await _locked_invoice(session, req.invoice_id)
+    old = {"status": invoice.status, "discount": str(invoice.discount), "total": str(invoice.total)}
+    await _controls(billing_controls.decide(session, req, invoice, current_user, approve=approve, note=payload.note))
+    record_audit(session, current_user=current_user, action=f"{'APPROVE' if approve else 'REJECT'}_{req.kind}",
+                 resource_type="invoice", resource_id=invoice.id, visit_id=invoice.visit_id, old_value=old,
+                 new_value={"approval_request_id": str(req.id), "status": invoice.status,
+                            "discount": str(invoice.discount), "total": str(invoice.total)},
+                 reason=payload.note)
+    await session.commit()
+    await session.refresh(req)
+    return req
+
+
+@router.post("/approval-requests/{request_id}/approve", response_model=ApprovalRequestRead)
+async def approve_request(
+    request_id: uuid.UUID,
+    payload: ApprovalDecision,
+    session: AsyncSession = Depends(get_session),
+    current_user: dict = Depends(require_role("billing_officer", "hospital_admin")),
+):
+    return await _decide(request_id, True, payload, session, current_user)
+
+
+@router.post("/approval-requests/{request_id}/reject", response_model=ApprovalRequestRead)
+async def reject_request(
+    request_id: uuid.UUID,
+    payload: ApprovalDecision,
+    session: AsyncSession = Depends(get_session),
+    current_user: dict = Depends(require_role("billing_officer", "hospital_admin")),
+):
+    return await _decide(request_id, False, payload, session, current_user)
+
+
+@router.post("/{invoice_id}/credit-notes", response_model=CreditNoteRead, status_code=status.HTTP_201_CREATED)
+async def create_credit_note(
+    invoice_id: uuid.UUID,
+    payload: CreditNoteCreate,
+    session: AsyncSession = Depends(get_session),
+    current_user: dict = Depends(require_role("billing_officer", "hospital_admin")),
+):
+    """Credit note and refund for part of a paid bill (per line), or everything still refundable (no lines)."""
+    invoice = await _locked_invoice(session, invoice_id)
+    if invoice.source == "pharmacy_dispense":
+        await _require_pharmacy_permission(session, current_user, "PHARMACY_BILLING_PAYMENT")
+    lines = [(li.invoice_line_id, li.amount) for li in payload.lines] if payload.lines else None
+    note = await _controls(billing_controls.issue_credit_note(session, invoice, current_user, reason=payload.reason,
+                                                              lines=lines))
+    record_audit(session, current_user=current_user, action="CREDIT_NOTE", resource_type="invoice",
+                 resource_id=invoice.id, visit_id=invoice.visit_id,
+                 new_value={"credit_note": note.credit_note_number, "total": str(note.total),
+                            "refunded_amount": str(invoice.refunded_amount), "status": invoice.status},
+                 reason=payload.reason)
+    await session.commit()
+    return await _credit_note_read(session, note.id)
+
+
+@router.get("/{invoice_id}/credit-notes", response_model=List[CreditNoteRead])
+async def list_credit_notes(
+    invoice_id: uuid.UUID,
+    session: AsyncSession = Depends(get_session),
+    _: dict = Depends(require_role(*_BILLING_ROLES)),
+):
+    ids = (await session.execute(select(CreditNote.id).where(CreditNote.invoice_id == invoice_id)
+                                 .order_by(CreditNote.created_at))).scalars().all()
+    return [await _credit_note_read(session, note_id) for note_id in ids]
+
+
+async def _credit_note_read(session: AsyncSession, note_id: uuid.UUID) -> dict:
+    note = await session.get(CreditNote, note_id)
+    lines = (await session.execute(select(CreditNoteLine).where(CreditNoteLine.credit_note_id == note_id))).scalars().all()
+    refund = await session.scalar(select(Refund).where(Refund.credit_note_id == note_id))
+    return {**CreditNoteRead.model_validate(note, from_attributes=True).model_dump(exclude={"lines", "refund_id"}),
+            "lines": lines, "refund_id": refund.id if refund else None}

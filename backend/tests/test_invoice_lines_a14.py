@@ -299,7 +299,8 @@ def test_manual_charges_append_to_the_open_bill_with_service_gst(tenant):
         LineItem(service_id=service_id, rate=D("200")),
         LineItem(description="Dressing kit", amount=D("100"), gst_rate=D("12")),
     ])
-    bill = _run(_with_session(tenant, lambda s: create_invoice(payload, session=s, current_user=_user(tenant))))
+    # A-15: a discount needs a limit that covers it; a hospital admin has none
+    bill = _run(_with_session(tenant, lambda s: create_invoice(payload, session=s, current_user=_user(tenant, "hospital_admin"))))
     assert len(_bills(tenant, visit_id)) == 1
     rows = _run(_fetch(tenant, "SELECT source, description, discount, taxable_value, gst_rate, cgst, sgst, total, hsn_sac"
                                " FROM invoice_lines WHERE invoice_id = :i ORDER BY line_no", i=bill.id))

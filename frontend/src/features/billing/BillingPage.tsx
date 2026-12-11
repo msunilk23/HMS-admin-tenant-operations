@@ -90,7 +90,7 @@ export default function BillingPage() {
   const discountAmt = parseFloat(discount) || 0
   const total = Math.max(subtotal - discountAmt, 0)
 
-  const { mutate: createInvoice, isPending: creating } = useMutation({
+  const { mutate: createInvoice, isPending: creating, error: createError } = useMutation({
     mutationFn: () => billingService.createInvoice({
       visit_id: visitId,
       line_items: lineItems
@@ -271,6 +271,11 @@ export default function BillingPage() {
             </div>
           </div>
 
+          {createError && (
+            <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+              {(createError as { response?: { data?: { detail?: string } } })?.response?.data?.detail ?? 'Could not add the charges.'}
+            </div>
+          )}
           <button
             onClick={() => createInvoice()}
             disabled={creating || lineItems.every(li => !li.amount)}
