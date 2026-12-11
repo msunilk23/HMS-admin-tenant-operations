@@ -22,6 +22,7 @@ from app.models.public.tenant_integration import TenantProviderConnection, Tenan
 from app.models.public.user import Tenant, User
 from app.models.tenant import *  # noqa: F401,F403
 from app.models.tenant.doctor_schedule import DoctorSchedule
+from app.models.tenant.facility import Facility
 from app.models.tenant.lab_test_master import LabTestMaster
 from app.models.tenant.nurse_department import NurseDepartment
 from app.models.tenant.pharmacy_retail_sale import PharmacyRetailInvoice, PharmacyRetailPayment
@@ -680,6 +681,10 @@ async def seed_ra5_scenario():
 
         await session.execute(text(f'SET search_path TO "{SCHEMA_A}", public'))
         slot_date = date.today() + timedelta(days=1)
+        # Schedules reference facilities (A-06) and the seed builds tables from the models, so the facility row
+        # must exist (and be flushed) before the schedule is inserted.
+        session.add(Facility(id=FACILITY_A_ID, code="E2E-A", name="E2E Facility A", is_active=True, is_default=True))
+        await session.flush()
         session.add_all([
             Patient(
                 id=RA5_PATIENT_ID, uhid="E2E-RA5-CHAIN", first_name="RA5 Chain",
@@ -694,7 +699,7 @@ async def seed_ra5_scenario():
                 last_name="B", gender="male", phone="9000000053",
             ),
             DoctorSchedule(
-                id=RA5_SCHEDULE_ID, doctor_id=DOCTOR_ID, department_id=DEPARTMENT_ID,
+                id=RA5_SCHEDULE_ID, doctor_id=DOCTOR_ID, department_id=DEPARTMENT_ID, facility_id=FACILITY_A_ID,
                 weekday=slot_date.weekday(), start_time=time(9, 0), end_time=time(10, 0),
                 slot_duration_minutes=30, capacity=1, effective_from=slot_date, effective_to=slot_date,
                 room="RA-5 OPD", appointment_type="consultation", is_active=True,
