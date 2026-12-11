@@ -8,7 +8,7 @@ import { cashShiftService } from '@/services/cashShiftService'
 import { useAuthStore } from '@/features/auth/authStore'
 
 const MODES = ['cash', 'upi', 'card', 'insurance']
-const REPORT_ROLES = ['billing_officer', 'hospital_admin', 'operations_manager']
+const REPORT_ROLES = ['billing_officer', 'hospital_admin']
 
 function detail(err: unknown) {
   const d = (err as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail

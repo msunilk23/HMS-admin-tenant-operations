@@ -19,7 +19,7 @@ router = APIRouter()
 
 # Everyone who takes money at a counter: billing desk, nurse desk ("admit"), pharmacy cash.
 CASHIER_ROLES = ("receptionist", "billing_officer", "nurse", "pharmacist", "hospital_admin")
-REPORT_ROLES = ("billing_officer", "hospital_admin", "operations_manager")
+REPORT_ROLES = ("billing_officer", "hospital_admin")  # no operations_manager: it sees no billing
 
 
 def _err(exc: cash_shifts.ShiftError) -> HTTPException:
@@ -57,7 +57,7 @@ async def my_current_shift(session: AsyncSession = Depends(get_session),
 async def list_shifts(day: Optional[date] = None, facility_id: Optional[uuid.UUID] = None,
                       status_filter: Optional[str] = None,
                       session: AsyncSession = Depends(get_session),
-                      current_user: dict = Depends(require_role(*CASHIER_ROLES, "operations_manager"))):
+                      current_user: dict = Depends(require_role(*CASHIER_ROLES))):
     """Shifts opened on ``day`` (tenant timezone, default today). Cashiers see their own; report roles see all."""
     if day is None:
         _, tz = await tenant_timezone(session, tenant_schema_var.get())
