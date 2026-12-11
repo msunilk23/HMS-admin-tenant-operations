@@ -217,7 +217,22 @@ async def update_purchase_order(po_id: uuid.UUID, payload: PurchaseOrderUpdate, 
     order.updated_by_user_id = uuid.UUID(current_user["sub"])
     record_audit(session, current_user=current_user, action="UPDATE", resource_type="purchase_order", resource_id=order.id, old_value=old_value, new_value=_po_values(order))
     await session.commit()
-    return order
+    return await _reload_purchase_order(session, order.id)
+
+
+async def _reload_purchase_order(session: AsyncSession, po_id: uuid.UUID) -> PurchaseOrder:
+    """Re-read an order (and its items) after commit, for the response.
+
+    ``updated_at`` is set by the database on UPDATE, so SQLAlchemy expires it after the flush; returning the
+    in-memory object made the response serializer lazy-load it outside the async context (MissingGreenlet → 500)
+    even though the change was already committed.
+    """
+    return (await session.execute(
+        select(PurchaseOrder)
+        .options(selectinload(PurchaseOrder.items))
+        .where(PurchaseOrder.id == po_id)
+        .execution_options(populate_existing=True)
+    )).scalar_one()
 
 
 async def _transition_purchase_order(po_id: uuid.UUID, target: str, session: AsyncSession, current_user: dict, reason: Optional[str] = None):
@@ -237,7 +252,7 @@ async def _transition_purchase_order(po_id: uuid.UUID, target: str, session: Asy
         order.sent_at = datetime.now(timezone.utc)
     record_audit(session, current_user=current_user, action=target, resource_type="purchase_order", resource_id=order.id, old_value=old_value, new_value=_po_values(order), reason=reason)
     await session.commit()
-    return order
+    return await _reload_purchase_order(session, order.id)
 
 
 @router.post("/purchase-orders/{po_id}/submit", response_model=PurchaseOrderRead)
