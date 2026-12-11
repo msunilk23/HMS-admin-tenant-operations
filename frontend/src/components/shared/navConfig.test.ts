@@ -55,10 +55,10 @@ describe('navConfig RBAC filtering', () => {
     expect(domainLabels(tree)).not.toContain('Platform Administration')
   })
 
-  it('receptionist sees Front Office but not Pharmacy or Administration', () => {
+  it('receptionist sees Front Office and their cash shift, but not Pharmacy or Administration', () => {
     const tree = filterNavTree(NAV_TREE, ctx({ role: 'receptionist' }))
-    expect(domainLabels(tree)).toEqual(['Front Office', 'Inventory & Purchase'])
-    expect(leafLabels(tree)).toEqual(['Dashboard', 'Patients', 'Register Visit', 'Appointments', 'Doctor Disruptions', 'OPD Queue', 'Patient Routing', 'Indents'])
+    expect(domainLabels(tree)).toEqual(['Front Office', 'Inventory & Purchase', 'Billing & Finance'])
+    expect(leafLabels(tree)).toEqual(['Dashboard', 'Patients', 'Register Visit', 'Appointments', 'Doctor Disruptions', 'OPD Queue', 'Patient Routing', 'Indents', 'Cash Shift'])
   })
 
   it('operations manager sees operations, stock and purchasing, but no clinical, billing or settings screens', () => {

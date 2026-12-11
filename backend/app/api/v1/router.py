@@ -4,6 +4,7 @@ from app.api.v1.admin import router as admin_router
 from app.api.v1.appointments import router as appointments_router
 from app.api.v1.auth import router as auth_router
 from app.api.v1.billing import router as billing_router, webhook_router as billing_webhook_router
+from app.api.v1.cash_shifts import router as cash_shifts_router
 from app.api.v1.feedback import router as feedback_router
 from app.api.v1.consultations import router as consultations_router
 from app.api.v1.clinical_alerts import router as clinical_alerts_router
@@ -71,6 +72,7 @@ api_router.include_router(facilities_router, prefix="/facilities", tags=["facili
 api_router.include_router(tariff_router, prefix="/tariff", tags=["tariff"], **_tenant_guard)
 api_router.include_router(billing_router, prefix="/billing", tags=["billing"], **_tenant_guard)
 api_router.include_router(billing_webhook_router, prefix="/billing", tags=["billing"])  # no guard — Razorpay webhook
+api_router.include_router(cash_shifts_router, prefix="/cash-shifts", tags=["cash-shifts"], **_tenant_guard)  # A-16
 api_router.include_router(feedback_router, prefix="/feedback", tags=["feedback"], **_tenant_guard)
 api_router.include_router(nurse_departments_router, prefix="/nurse-departments", tags=["nurse-departments"], **_tenant_guard)
 api_router.include_router(nurse_roster_router, prefix="/nurse-roster", tags=["nurse-roster"], **_tenant_guard)

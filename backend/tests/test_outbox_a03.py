@@ -173,7 +173,13 @@ async def test_invoice_paid_event_only_when_payment_completes_invoice():
 def _billing_session(invoice):
     session = _fake_session()
     session.get = AsyncMock(return_value=invoice)
-    session.scalar = AsyncMock(return_value=None)  # A-14: no earlier payment with this transaction reference
+    # A-14: no earlier payment with this transaction reference. A-16: the cashier's open shift.
+    from types import SimpleNamespace
+    shift = SimpleNamespace(id=uuid.uuid4(), user_id=uuid.uuid4())
+
+    async def _scalar(stmt, *_a, **_k):
+        return shift if "cashier_shifts" in str(stmt) else None
+    session.scalar = _scalar
     session.commit = AsyncMock()
     session.refresh = AsyncMock()
     return session
