@@ -46,6 +46,25 @@ MSG91 is configurable for SMS and WhatsApp (A-05). Its connection takes an optio
 
 The backend MSG91 adapter implements OTP send/verify/retry and SMS Flow requests with the tenant's selected SMS connection. Activation and password-reset endpoints are not part of this provider phase. See the [MSG91 SMS manual test procedure](./MSG91_SMS_MANUAL_TEST.md) for controlled development testing.
 
+## Razorpay keys per hospital (online payments)
+
+Razorpay keys come from the hospital's own Razorpay connection (Integrations: provider `razorpay`, capability
+`payment`, key ID plus secrets `key_secret` and `webhook_secret`), not from server settings. The enabled
+connection is used; if a hospital has both, LIVE wins over TEST.
+
+- Walk-in registration (`POST /api/v1/queue`) and appointment check-in create the Razorpay order with those keys
+  and send the POS `payment_request` with the hospital's `razorpay_key_id`. Without a Razorpay connection (or,
+  for walk-ins, without the `razorpay` feature) registration still succeeds: no order and no POS request are
+  made, and the draft invoice stays open for payment at the counter.
+- `GET /api/v1/billing/public-config` returns the hospital's key ID (`""` when not set up).
+- `POST /api/v1/billing/{invoice_id}/sync-payment` uses the hospital's keys; 400 when Razorpay is not configured.
+- `POST /api/v1/billing/{invoice_id}/resend-pos` and the pharmacy online-payment request answer 500 "Razorpay
+  payment gateway is not configured" when the hospital has no Razorpay connection.
+- Removed: `GET /api/v1/billing/config` (unauthenticated, no tenant, unused by the frontend; it always failed after
+  the server-level keys were removed).
+- Walk-in billing timestamps are recorded on the visit (`billing_started_at`; also `billing_completed_at` for a
+  waived follow-up), not on the invoice.
+
 ## Facilities (A-06)
 
 A facility is a site of the hospital tenant. Every `facility_id` column in the tenant schema references

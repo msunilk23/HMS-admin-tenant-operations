@@ -199,8 +199,12 @@ async def test_desk_cash_payment_emits_one_invoice_paid(ws):
 @pytest.mark.asyncio
 @patch("app.api.v1.billing.ws_manager")
 @patch("app.api.v1.billing.fetch_order_payments", return_value={"id": "pay_test", "method": "upi"})
-async def test_razorpay_sync_emits_one_invoice_paid(_fetch, ws):
+@patch("app.api.v1.billing.tenant_razorpay_keys", new_callable=AsyncMock)
+async def test_razorpay_sync_emits_one_invoice_paid(keys, _fetch, ws):
     from app.api.v1.billing import sync_razorpay_payment
+    from app.services.razorpay_keys import RazorpayKeys
+
+    keys.return_value = RazorpayKeys(key_id="rzp_test_t", key_secret="secret")  # the hospital's own keys
 
     ws.broadcast = AsyncMock()
     invoice = _invoice()
@@ -214,6 +218,7 @@ async def test_razorpay_sync_emits_one_invoice_paid(_fetch, ws):
     events = [o for o in session.added if isinstance(o, OutboxEvent)]
     assert [e.event_type for e in events] == [EventType.INVOICE_PAID]
     assert events[0].payload["payment_method"] == "upi"
+    assert _fetch.call_args.kwargs == {"order_id": "order_test", "key_id": "rzp_test_t", "key_secret": "secret"}
 
 
 def test_emit_invoice_paid_payload_has_no_personal_data():

@@ -15,12 +15,12 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.dependencies import require_permission, require_role, require_feature
-from app.core.config import settings
 from app.core.invoice_pdf_service import (
     build_invoice_pdf,
     canonical_invoice_snapshot,
 )
 from app.core.razorpay_service import create_razorpay_order, fetch_order_payments, verify_webhook_signature
+from app.services.razorpay_keys import tenant_razorpay_keys
 from app.db.engine import AsyncSessionLocal, get_session, tenant_schema_var
 from app.models.tenant.document import DOCUMENT_TYPE_INVOICE
 from app.models.tenant.invoice import Invoice, Payment, Refund, invoice_status_for_payment
@@ -91,10 +91,12 @@ async def _require_pharmacy_permission(session: AsyncSession, current_user: dict
 
 @router.get("/public-config")
 async def public_billing_config(
-    _: dict = Depends(require_role("pharmacist", "receptionist", "billing_officer", "nurse", "hospital_admin")),
+    session: AsyncSession = Depends(get_session),
+    current_user: dict = Depends(require_role("pharmacist", "receptionist", "billing_officer", "nurse", "hospital_admin")),
 ):
-    """Returns public Razorpay key ID so the frontend can open checkout."""
-    return {"razorpay_key_id": settings.RAZORPAY_KEY_ID}
+    """Returns the hospital's public Razorpay key ID so the frontend can open checkout ("" when not set up)."""
+    keys = await tenant_razorpay_keys(session, current_user.get("tenant_schema"))
+    return {"razorpay_key_id": keys.key_id if keys else ""}
 
 
 @router.get("", response_model=List[InvoiceRead])
@@ -611,7 +613,11 @@ async def sync_razorpay_payment(
     if not invoice.razorpay_order_id:
         raise HTTPException(status_code=400, detail="No Razorpay order linked to this invoice")
 
-    payment = await asyncio.to_thread(fetch_order_payments, invoice.razorpay_order_id)
+    keys = await tenant_razorpay_keys(session, current_user.get("tenant_schema"))
+    if keys is None:
+        raise HTTPException(status_code=400, detail="Razorpay is not configured for this hospital")
+    payment = await asyncio.to_thread(fetch_order_payments, order_id=invoice.razorpay_order_id,
+                                      key_id=keys.key_id, key_secret=keys.key_secret)
     if not payment:
         raise HTTPException(status_code=402, detail="No captured payment found on Razorpay for this order")
 
@@ -660,9 +666,10 @@ async def resend_pos_request(
 
     tenant = current_user.get("tenant_schema", "public")
     
-    # Validate Razorpay is configured
-    if not settings.RAZORPAY_KEY_ID:
-        logger.error("❌ Razorpay payment requested but RAZORPAY_KEY_ID not configured in environment!")
+    # Validate Razorpay is configured for this hospital
+    keys = await tenant_razorpay_keys(session, tenant)
+    if keys is None:
+        logger.error("Razorpay payment requested but no Razorpay connection is configured for tenant %s", tenant)
         raise HTTPException(
             status_code=500,
             detail="Razorpay payment gateway is not configured. Contact administrator."
@@ -670,7 +677,7 @@ async def resend_pos_request(
     
     broadcast_payload = {
         "event": "payment_request",
-        "razorpay_key_id": settings.RAZORPAY_KEY_ID,
+        "razorpay_key_id": keys.key_id,
         "razorpay_order_id": invoice.razorpay_order_id,
         "invoice_id": str(invoice.id),
         "amount": int(float(invoice.total) * 100),

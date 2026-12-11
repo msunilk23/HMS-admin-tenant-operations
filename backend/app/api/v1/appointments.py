@@ -39,6 +39,7 @@ from app.schemas.appointment import (
     SlotInfo,
 )
 from app.core.razorpay_service import create_razorpay_order
+from app.services.razorpay_keys import tenant_razorpay_keys
 from app.services import tariff
 from app.services.token_allocation import TokenAllocationConflict, allocate_and_create_token
 from app.services.visit_workflow import VisitTransitionSource, VisitWorkflowService
@@ -703,12 +704,16 @@ async def checkin_appointment(
 
     tenant = current_user.get("tenant_schema", "public")
 
-    # Razorpay order + POS broadcast if payment needed
-    if invoice and needs_payment and doctor:
+    # Razorpay order (the hospital's own keys) + POS broadcast if payment needed. The check-in is already
+    # committed: without a Razorpay connection the invoice stays open for payment at the counter.
+    rz_keys = await tenant_razorpay_keys(session, tenant) if invoice and needs_payment and doctor else None
+    if invoice and needs_payment and doctor and rz_keys:
         razorpay_order = await asyncio.to_thread(
             create_razorpay_order,
             amount_rupees=consultation_fee,
             receipt=str(invoice.id)[:40],
+            key_id=rz_keys.key_id,
+            key_secret=rz_keys.key_secret,
             notes={
                 "tenant_schema": tenant,
                 "invoice_id": str(invoice.id),
@@ -721,7 +726,7 @@ async def checkin_appointment(
 
         await ws_manager.broadcast(tenant, "pos:payment", {
             "event": "payment_request",
-            "razorpay_key_id": __import__("app.core.config", fromlist=["settings"]).settings.RAZORPAY_KEY_ID,
+            "razorpay_key_id": rz_keys.key_id,
             "razorpay_order_id": invoice.razorpay_order_id,
             "invoice_id": str(invoice.id),
             "amount": int(consultation_fee * 100),

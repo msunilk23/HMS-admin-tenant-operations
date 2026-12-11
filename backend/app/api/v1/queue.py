@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.dependencies import ensure_feature_enabled, get_current_user, require_role, require_feature
 from app.core.config import settings
 from app.core.razorpay_service import create_razorpay_order
+from app.services.razorpay_keys import tenant_razorpay_keys
 from app.db.engine import get_session
 from app.models.tenant.appointment import Appointment
 from app.models.tenant.department import Department
@@ -240,9 +241,9 @@ async def issue_token(
             tax=0.0,
             total=consultation_fee,
             status="draft",
-            billing_started_at=now,
         )
         session.add(invoice)
+        visit.billing_started_at = now  # billing timestamps live on the visit (TAT), not the invoice
     elif payload.waive_fee and consultation_fee > 0:
         # Follow-up within 7 days — create a ₹0 paid invoice for record-keeping
         invoice = Invoice(
@@ -260,10 +261,10 @@ async def issue_token(
             status="paid",
             payment_method="follow_up",
             paid_at=now,
-            billing_started_at=now,
-            billing_completed_at=now,
         )
         session.add(invoice)
+        visit.billing_started_at = now
+        visit.billing_completed_at = now
 
     await session.commit()
     await session.refresh(token)
@@ -274,13 +275,23 @@ async def issue_token(
 
     tenant = current_user.get("tenant_schema", "public")
 
-    # Create Razorpay order and push to POS screen (if payment needed)
+    # Create a Razorpay order with the hospital's own keys and push it to the POS screen. The registration is
+    # already committed: without the Razorpay feature or a Razorpay connection the invoice simply stays open
+    # for payment at the counter.
+    rz_keys = None
     if invoice and needs_payment:
-        await ensure_feature_enabled("razorpay", current_user, session)
+        try:
+            await ensure_feature_enabled("razorpay", current_user, session)
+            rz_keys = await tenant_razorpay_keys(session, tenant)
+        except HTTPException:
+            rz_keys = None
+    if invoice and needs_payment and rz_keys:
         razorpay_order = await asyncio.to_thread(
             create_razorpay_order,
             amount_rupees=consultation_fee,
             receipt=str(invoice.id)[:40],
+            key_id=rz_keys.key_id,
+            key_secret=rz_keys.key_secret,
             notes={
                 "tenant_schema": tenant,
                 "invoice_id": str(invoice.id),
@@ -293,7 +304,7 @@ async def issue_token(
 
         await ws_manager.broadcast(tenant, "pos:payment", {
             "event": "payment_request",
-            "razorpay_key_id": __import__("app.core.config", fromlist=["settings"]).settings.RAZORPAY_KEY_ID,
+            "razorpay_key_id": rz_keys.key_id,
             "razorpay_order_id": invoice.razorpay_order_id,
             "invoice_id": str(invoice.id),
             "amount": int(consultation_fee * 100),  # paise
