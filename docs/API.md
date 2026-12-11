@@ -209,7 +209,7 @@ Endpoints:
 - `GET /api/v1/cash-shifts/current` — the caller's open shift with live `collections` per mode and
   `collected_total`, or `null`.
 - `GET /api/v1/cash-shifts?day=YYYY-MM-DD&facility_id=` — shifts opened that day (tenant timezone). Cashiers see
-  their own; `billing_officer`, `hospital_admin`, `operations_manager` see all.
+  their own; `billing_officer` and `hospital_admin` see all (the operations manager sees no billing).
 - `POST /api/v1/cash-shifts/{id}/close` `{counted: {cash: "1500.00", upi: "..."}, remarks}` — own shift only
   (hospital_admin may close anyone's). Stores `system_totals` (sum of the shift's payments per mode; cash includes
   the opening float), `counted`, per-mode `variance` (counted − system) and totals. `remarks` are required when any
@@ -217,8 +217,8 @@ Endpoints:
   are taken or is rejected.
 - `POST /api/v1/cash-shifts/{id}/reopen` `{reason}` — hospital_admin only. The previous close is kept in
   `close_history`; the shift goes back to `OPEN`.
-- `GET /api/v1/cash-shifts/reports/day-end?day=&facility_id=` (billing_officer, hospital_admin,
-  operations_manager) — per facility and day: every shift with its collections, counted and variance, plus totals
+- `GET /api/v1/cash-shifts/reports/day-end?day=&facility_id=` (billing_officer, hospital_admin)
+  — per facility and day: every shift with its collections, counted and variance, plus totals
   by mode and by user, and the count of shifts still open.
 - Open, close and reopen are audited (`OPEN`, `CLOSE`, `REOPEN` on resource `cashier_shift`).
 
