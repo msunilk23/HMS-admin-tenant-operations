@@ -35,11 +35,12 @@ async def apply_payment(
     transaction_reference: str | None = None,
     gateway: str | None = None,
     paid_at: datetime | None = None,
+    shift=None,
 ) -> Payment | None:
     """Record ``amount`` against ``invoice``. Returns ``None`` when ``transaction_reference`` was already recorded.
 
     Raises ``PaymentRejected`` for a closed or settled invoice, or an amount that is not positive or exceeds
-    the balance.
+    the balance. ``shift`` (A-16) is the collector's open cash shift for money taken at a counter.
     """
     if transaction_reference:
         seen = await session.scalar(select(Payment.id).where(Payment.transaction_reference == transaction_reference))
@@ -53,7 +54,9 @@ async def apply_payment(
         raise PaymentRejected("Payment amount must be greater than zero and no more than the balance")
     paid_at = paid_at or datetime.now(timezone.utc)
     payment = Payment(id=uuid.uuid4(), invoice_id=invoice.id, amount=amount, payment_method=payment_method,
-                      transaction_reference=transaction_reference, gateway=gateway, paid_at=paid_at)
+                      transaction_reference=transaction_reference, gateway=gateway, paid_at=paid_at,
+                      shift_id=shift.id if shift is not None else None,
+                      collected_by=shift.user_id if shift is not None else None)
     session.add(payment)
     invoice.paid_amount = d(invoice.paid_amount) + amount
     invoice.payment_method = payment_method

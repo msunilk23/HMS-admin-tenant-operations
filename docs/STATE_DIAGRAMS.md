@@ -98,6 +98,17 @@ stateDiagram-v2
     PENDING --> REJECTED: approver
 ```
 
+### Cashier shift (A-16)
+
+```mermaid
+stateDiagram-v2
+    [*] --> OPEN: open (one per user)
+    OPEN --> CLOSED: close with counted totals (remarks if variance ≠ 0)
+    CLOSED --> OPEN: reopen (hospital_admin, reason; previous close kept in history)
+```
+
+Counter payments are accepted only while the collecting user's shift is `OPEN`.
+
 ---
 
 ## Pharmacy fulfillment state

@@ -231,6 +231,7 @@ export const NAV_TREE: NavEntry[] = [
     icon: CreditCard,
     children: [
       { kind: 'link', id: 'billing-payments', label: 'Billing & Payments', to: '/billing', icon: CreditCard, roles: BILLING, feature: 'billing' },
+      { kind: 'link', id: 'cash-shift', label: 'Cash Shift', to: '/cash-shift', icon: CreditCard, roles: ['receptionist', 'billing_officer', 'nurse', 'pharmacist', 'hospital_admin'] },
       { kind: 'link', id: 'billing-approvals', label: 'Billing Approvals', to: '/billing/approvals', icon: CreditCard, roles: BILLING, feature: 'billing' },
     ],
   },

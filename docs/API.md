@@ -199,6 +199,29 @@ Endpoints:
 - Every step is audited (`DISCOUNT`, `REQUEST_DISCOUNT`, `APPROVE_*`, `REJECT_*`, `REQUEST_CANCEL`, `CANCEL`,
   `CREDIT_NOTE`, `REFUND`).
 
+## Cashier shifts and day-end closing (A-16)
+
+- Roles that collect money (`receptionist`, `billing_officer`, `nurse`, `pharmacist`, `hospital_admin`) open a
+  shift: `POST /api/v1/cash-shifts/open` `{opening_float}` → 201. One `OPEN` shift per user (409 otherwise).
+- **Counter payments need an open shift.** `POST /api/v1/billing/{id}/pay`, admit-patient collection and pharmacy
+  cash billing return **409** `"Open a cash shift before collecting payments"` without one. Each `payments` row
+  records `shift_id` and `collected_by`. Online/webhook payments (Razorpay, POS sync) are not tied to a shift.
+- `GET /api/v1/cash-shifts/current` — the caller's open shift with live `collections` per mode and
+  `collected_total`, or `null`.
+- `GET /api/v1/cash-shifts?day=YYYY-MM-DD&facility_id=` — shifts opened that day (tenant timezone). Cashiers see
+  their own; `billing_officer`, `hospital_admin`, `operations_manager` see all.
+- `POST /api/v1/cash-shifts/{id}/close` `{counted: {cash: "1500.00", upi: "..."}, remarks}` — own shift only
+  (hospital_admin may close anyone's). Stores `system_totals` (sum of the shift's payments per mode; cash includes
+  the opening float), `counted`, per-mode `variance` (counted − system) and totals. `remarks` are required when any
+  variance is not zero (409). Closing locks the shift row, so a payment in flight either lands before the totals
+  are taken or is rejected.
+- `POST /api/v1/cash-shifts/{id}/reopen` `{reason}` — hospital_admin only. The previous close is kept in
+  `close_history`; the shift goes back to `OPEN`.
+- `GET /api/v1/cash-shifts/reports/day-end?day=&facility_id=` (billing_officer, hospital_admin,
+  operations_manager) — per facility and day: every shift with its collections, counted and variance, plus totals
+  by mode and by user, and the count of shifts still open.
+- Open, close and reopen are audited (`OPEN`, `CLOSE`, `REOPEN` on resource `cashier_shift`).
+
 ## Public and field APIs (A-08)
 
 Three route groups, each accepting only its own kind of bearer token (the middleware answers `403` for the wrong

@@ -26,6 +26,7 @@ from app.models.tenant.goods_receipt import GoodsReceipt, GoodsReceiptItem
 from app.models.tenant.hospital_formulary import HospitalFormulary
 from app.models.tenant.invoice import Invoice
 from app.services.invoice_lines import add_lines, pharmacy_line_inputs
+from app.services.cash_shifts import ShiftError, require_open_shift
 from app.services.invoice_payments import PaymentRejected, apply_payment
 from app.models.tenant.patient import Patient
 from app.models.tenant.pharmacy_dispense import PharmacyDispense, PharmacyDispenseItem
@@ -47,7 +48,6 @@ from app.models.tenant.stock_transaction import StockTransaction
 from app.services.inventory_service import get_fefo_batches_for_medicine, get_location_medicine_balance, reconcile_inventory_batch
 from app.services.facility_service import FacilityError, resolve_facility_id
 from app.services.notifications import TemplateKey, hospital_context, send_notification
-from app.services.outbox import emit_invoice_paid
 from app.services.inventory_service import create_inventory_from_grn_item, record_stock_adjustment
 from app.services.visit_workflow import VisitTransitionSource, VisitWorkflowService
 from app.websocket.manager import ws_manager
@@ -1569,11 +1569,12 @@ async def bill_pharmacy_dispense(
     if payload.payment_method == "cash":
         logger.info("Pharmacy bill: Processing CASH payment for invoice %s", invoice.id)
         
-        invoice.payment_method = "cash"
-        invoice.status = "paid"
-        invoice.paid_amount = total
-        invoice.paid_at = datetime.now(timezone.utc)
-        emit_invoice_paid(session, invoice)
+        # A-16: recorded as a payment in the pharmacist's open cash shift
+        try:
+            shift = await require_open_shift(session, current_user)
+        except ShiftError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+        await apply_payment(session, invoice, amount=total, payment_method="cash", shift=shift)
         record_audit(session, current_user=current_user, action="PHARMACY_PAYMENT_INITIATED", resource_type="invoice", resource_id=invoice.id, patient_id=dispense.patient_id, visit_id=dispense.visit_id, new_value={"invoice_id": str(invoice.id), "dispense_id": str(dispense.id), "payment_method": "cash", "amount": float(invoice.total)})
         record_audit(session, current_user=current_user, action="PHARMACY_PAYMENT_COMPLETED", resource_type="invoice", resource_id=invoice.id, patient_id=dispense.patient_id, visit_id=dispense.visit_id, new_value={"invoice_id": str(invoice.id), "dispense_id": str(dispense.id), "payment_method": "cash", "amount": float(invoice.total)})
         

@@ -66,6 +66,10 @@ def _no_gateway(monkeypatch):
         monkeypatch.setattr(module.ws_manager, "broadcast", _broadcast)
     monkeypatch.setattr(queue_api, "ensure_feature_enabled", _feature_ok)
 
+    async def _no_shift(*_a, **_k):  # A-16 shifts are tested in test_cash_shifts_a16
+        return None
+    monkeypatch.setattr(billing_api, "require_open_shift", _no_shift)
+
 
 def _user(schema, role="billing_officer"):
     return {"sub": str(uuid.uuid4()), "role": role, "tenant_schema": schema, "timezone": "Asia/Kolkata"}

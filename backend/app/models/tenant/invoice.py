@@ -120,6 +120,9 @@ class Payment(Base):
     gateway: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
     notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     paid_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    # A-16: money taken at a counter belongs to the collector's open cash shift; gateway payments have neither
+    shift_id: Mapped[Optional[uuid.UUID]] = mapped_column(ForeignKey("cashier_shifts.id"), nullable=True, index=True)
+    collected_by: Mapped[Optional[uuid.UUID]] = mapped_column(nullable=True, index=True)
 
 
 class Refund(Base):

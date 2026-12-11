@@ -69,6 +69,7 @@ from app.services.invoice_lines import (
     open_visit_bill,
     visit_statement,
 )
+from app.services.cash_shifts import ShiftError, require_open_shift
 from app.services.invoice_payments import PaymentRejected, apply_payment
 from app.services.outbox import emit_invoice_paid
 from app.services.document_service import (
@@ -204,13 +205,17 @@ async def _record_payment(
         record_audit(session, current_user=current_user, action="PHARMACY_PAYMENT_INITIATED", resource_type="invoice", resource_id=invoice.id, visit_id=invoice.visit_id, new_value={"invoice_id": str(invoice.id), "dispense_id": str(invoice.pharmacy_dispense_id), "payment_method": payload.payment_method, "amount": str(payload.amount if payload.amount is not None else invoice.balance)})
     visit = await session.get(Visit, invoice.visit_id)
     try:
+        shift = await require_open_shift(session, current_user)  # A-16: counter money belongs to a cash shift
         payment = await apply_payment(
             session, invoice,
             amount=payload.amount if payload.amount is not None else invoice.balance,
             payment_method=payload.payment_method,
             transaction_reference=payload.transaction_reference,
             gateway="razorpay" if payload.payment_method == "razorpay" else None,
+            shift=shift,
         )
+    except ShiftError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
     except PaymentRejected as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if payment is None:
@@ -815,7 +820,11 @@ async def admit_patient_manually(
     # A-14: the cash collected is recorded as a payment of the balance, so the bill's paid amount is right
     # when later charges (lab, procedures) are added to it.
     if invoice.balance > 0:
-        await apply_payment(session, invoice, amount=invoice.balance, payment_method="cash")
+        try:
+            shift = await require_open_shift(session, current_user)  # A-16
+        except ShiftError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+        await apply_payment(session, invoice, amount=invoice.balance, payment_method="cash", shift=shift)
     else:
         invoice.payment_method = "cash"
         invoice.status = "paid"
