@@ -15,9 +15,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.api.dependencies import get_facility_id
-from app.core.config import settings
 from app.core.dependencies import ensure_feature_enabled, require_permission, require_role, require_feature
 from app.core.razorpay_service import create_razorpay_order
+from app.services.razorpay_keys import tenant_razorpay_keys
 from app.db.engine import get_session
 from app.models.tenant.dosage_form import DosageForm
 from app.models.tenant.doctor import Doctor
@@ -1608,10 +1608,13 @@ async def bill_pharmacy_dispense(
         await session.refresh(invoice)
         logger.info("Pharmacy bill: Committed invoice to DB, now creating Razorpay order")
         
+        rz_keys = await tenant_razorpay_keys(session, tenant)
         rz_order = await asyncio.to_thread(
             create_razorpay_order,
             amount_rupees=float(total),
             receipt=str(invoice.id)[:40],
+            key_id=rz_keys.key_id if rz_keys else None,
+            key_secret=rz_keys.key_secret if rz_keys else None,
             notes={"tenant_schema": tenant, "source": "pharmacy", "invoice_id": str(invoice.id)},
         )
         logger.info("Pharmacy bill: Razorpay order created: %s", rz_order)
@@ -1630,8 +1633,8 @@ async def bill_pharmacy_dispense(
             )
 
             # Validate Razorpay is configured before broadcasting
-            if not settings.RAZORPAY_KEY_ID:
-                logger.error("❌ Razorpay online payment requested but RAZORPAY_KEY_ID not configured in environment!")
+            if rz_keys is None:
+                logger.error("Razorpay online payment requested but no Razorpay connection is configured for tenant %s", tenant)
                 raise HTTPException(
                     status_code=500, 
                     detail="Razorpay payment gateway is not configured. Contact administrator."
@@ -1640,7 +1643,7 @@ async def bill_pharmacy_dispense(
             # Broadcast payment request to POS screen (kiosk)
             broadcast_payload = {
                 "event": "payment_request",
-                "razorpay_key_id": settings.RAZORPAY_KEY_ID,
+                "razorpay_key_id": rz_keys.key_id,
                 "razorpay_order_id": rz_order["id"],
                 "invoice_id": str(invoice.id),
                 "amount": int(float(total) * 100),  # paise
@@ -1729,7 +1732,10 @@ async def verify_pharmacy_payment(
         await session.commit()
         return {"success": False, "status": "pending", "reason": "No Razorpay order created"}
 
-    payment = await asyncio.to_thread(fetch_order_payments, invoice.razorpay_order_id)
+    rz_keys = await tenant_razorpay_keys(session, current_user.get("tenant_schema"))
+    payment = await asyncio.to_thread(
+        fetch_order_payments, order_id=invoice.razorpay_order_id, key_id=rz_keys.key_id, key_secret=rz_keys.key_secret,
+    ) if rz_keys else None
     if not payment:
         record_audit(session, current_user=current_user, action="PHARMACY_PAYMENT_VERIFICATION_FAILED", resource_type="invoice", resource_id=invoice.id, new_value={"invoice_id": str(invoice.id), "reason": "No captured payment found"})
         await session.commit()
