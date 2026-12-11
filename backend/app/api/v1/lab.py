@@ -89,7 +89,8 @@ async def create_lab_order(
     # client-supplied values for those fields are never authoritative.
     reject_duplicate_test_ids([item.test_id for item in payload.tests])
     enriched_tests = [
-        await snapshot_lab_test(session, item.test_id, notes=item.notes)
+        await snapshot_lab_test(session, item.test_id, notes=item.notes,
+                                    rate_plan_id=visit.rate_plan_id, facility_id=visit.facility_id)
         for item in payload.tests
     ]
 

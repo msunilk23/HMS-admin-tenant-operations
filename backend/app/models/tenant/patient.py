@@ -2,7 +2,7 @@ from typing import Optional
 import uuid
 from datetime import date
 
-from sqlalchemy import Boolean, Date, Integer, String, Text
+from sqlalchemy import Boolean, Date, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base, TimestampMixin
@@ -29,3 +29,5 @@ class Patient(Base, TimestampMixin):
     emergency_contact_phone: Mapped[Optional[str]] = mapped_column(String(15))
     emergency_contact_relation: Mapped[Optional[str]] = mapped_column(String(50))
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    # A-13: tariff plan used to price this patient's services (NULL = the general/default plan).
+    rate_plan_id: Mapped[Optional[uuid.UUID]] = mapped_column(ForeignKey("rate_plans.id"), index=True)

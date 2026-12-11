@@ -89,6 +89,49 @@ Facility on scheduling:
   `AppointmentRead`).
 - Pharmacy location setup uses the default facility when the tenant has no pharmacy locations yet.
 
+## Service tariff and rate plans (A-13)
+
+`services` (what the hospital charges for), `rate_plans` (general, corporate, staff, senior, insurance, other) and
+`service_prices` (service × rate plan × facility, `effective_from`–`effective_to` inclusive; `facility_id` null =
+all facilities; `effective_to` null = open-ended). Exactly one active plan is the default (`GENERAL`). Money is a
+decimal string in JSON.
+
+Read roles: hospital_admin, receptionist, billing_officer (not operations_manager). Write: hospital_admin; every
+write is audited.
+
+- `GET /api/v1/tariff/rate-plans?include_inactive=false` — default plan first.
+- `POST /api/v1/tariff/rate-plans` — `code` (stored upper-case, unique, 409), `name`, `plan_type`, `notes`.
+- `PATCH /api/v1/tariff/rate-plans/{id}` — `name`, `notes`, `is_active`. The default plan cannot be deactivated (422).
+- `GET /api/v1/tariff/services?q=&category=&include_inactive=false&limit=100`
+- `POST /api/v1/tariff/services` — `code` (unique, 409), `name`, `category`
+  (`consultation|lab|procedure|package|pharmacy`), `sac_hsn`, `gst_rate` (0–100, default 0).
+- `PATCH /api/v1/tariff/services/{id}` — `name`, `sac_hsn`, `gst_rate`, `is_active`. A service linked to a doctor
+  or lab test takes its name and status from that master (changing them here = 422).
+- `GET /api/v1/tariff/services/{id}/prices` — all price periods.
+- `POST /api/v1/tariff/services/{id}/prices` — `rate_plan_id` (active, else 422), `facility_id` (optional),
+  `price` (≥ 0), `effective_from`, `effective_to`. A period overlapping another for the same service, plan and
+  facility = 409. Prices are never edited in place.
+- `POST /api/v1/tariff/prices/{id}/end` — `effective_to`: shortens a period (the only change allowed).
+- `GET /api/v1/tariff/price?service_id=&rate_plan_id=&facility_id=&on=` — price quote; `on` defaults to today in
+  the tenant timezone. Resolution order: requested plan at the facility → requested plan, all facilities → default
+  plan at the facility → default plan, all facilities. An inactive requested plan falls back to the default.
+  Returns `price`, `rate_plan_id` actually used, `service_price_id`, the period and `fell_back_to_general`; 404 when
+  no price applies.
+
+Where prices are read:
+
+- Patients carry `rate_plan_id` (`POST/PATCH /api/v1/patients`, `PatientRead`; null = default plan; unknown or
+  inactive = 422). Each new visit records `rate_plan_id` (`VisitRead`): the patient's active plan, else the default.
+- The consultation fee on walk-in registration (`POST /api/v1/queue`), appointment check-in and the billing-page
+  prefill (`doctor_consultation_fee` in `VisitRead`) is the tariff price of the doctor's consultation service for
+  the visit's plan and facility.
+- Lab order and prescription lab-test snapshots take the price for the visit's plan and facility and record
+  `rate_plan_id` (the plan the price came from) in each test snapshot.
+- Every doctor has a consultation service (`CONS-…`) and every Lab Test Master row a lab service (`LAB-<code>`).
+  Creating a doctor or lab test, or changing `consultation_fee` / `price` through the existing endpoints, starts
+  a new default-plan, all-facility price from that day; earlier periods are kept. The legacy columns remain and
+  are still returned, but billing reads the tariff.
+
 ## Public and field APIs (A-08)
 
 Three route groups, each accepting only its own kind of bearer token (the middleware answers `403` for the wrong

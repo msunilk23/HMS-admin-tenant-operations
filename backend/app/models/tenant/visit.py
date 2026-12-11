@@ -70,3 +70,5 @@ class Visit(Base, TimestampMixin):
     consultation_completed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     billing_started_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     billing_completed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    # A-13: rate plan this encounter is priced under (the patient's plan at registration, else the default).
+    rate_plan_id: Mapped[Optional[uuid.UUID]] = mapped_column(ForeignKey("rate_plans.id"))

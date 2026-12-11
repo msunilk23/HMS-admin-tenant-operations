@@ -10,6 +10,8 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.services import tariff
+from app.services.appointment_status import actor_id
 from app.services.facility_service import FacilityError, resolve_facility_id
 from app.core.dependencies import require_role
 from app.core.security import hash_password, generate_temp_password
@@ -65,10 +67,12 @@ async def list_doctors(
 async def create_doctor(
     payload: DoctorCreate,
     session: AsyncSession = Depends(get_session),
-    _: dict = Depends(require_role("hospital_admin")),
+    current_user: dict = Depends(require_role("hospital_admin")),
 ):
     doctor = Doctor(id=uuid.uuid4(), **payload.model_dump())
     session.add(doctor)
+    await session.flush()
+    await tariff.sync_doctor_fee(session, doctor, created_by=actor_id(current_user))  # A-13
     await session.commit()
     await session.refresh(doctor)
     return await _enrich(doctor, session)
@@ -166,6 +170,7 @@ async def onboard_doctor(
     )
     session.add(doctor)
     await session.flush()
+    await tariff.sync_doctor_fee(session, doctor, created_by=actor_id(current_user))  # A-13
     if schedule_payloads:
         existing_ranges: list[tuple] = []
         for schedule_payload in schedule_payloads:
@@ -259,13 +264,17 @@ async def update_doctor(
     doctor_id: uuid.UUID,
     payload: DoctorUpdate,
     session: AsyncSession = Depends(get_session),
-    _: dict = Depends(require_role("hospital_admin", "super_admin")),
+    current_user: dict = Depends(require_role("hospital_admin", "super_admin")),
 ):
     doctor = await session.get(Doctor, doctor_id)
     if not doctor:
         raise HTTPException(status_code=404, detail="Doctor not found")
-    for field, value in payload.model_dump(exclude_unset=True).items():
+    changes = payload.model_dump(exclude_unset=True)
+    for field, value in changes.items():
         setattr(doctor, field, value)
+    if changes.keys() & {"consultation_fee", "full_name", "is_active"}:
+        # A-13: a fee change starts a new general-plan price from today (tenant time).
+        await tariff.sync_doctor_fee(session, doctor, created_by=actor_id(current_user))
     await session.commit()
     await session.refresh(doctor)
     return await _enrich(doctor, session)
