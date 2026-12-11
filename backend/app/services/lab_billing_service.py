@@ -3,12 +3,14 @@
 import uuid
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError
 
 from app.models.tenant.invoice import Invoice
 from app.models.tenant.patient import Patient
 from app.models.tenant.visit import Visit
+from app.models.tenant.tariff import Service
 from app.services.audit_service import record_audit
+from app.services.invoice_lines import LineInput, add_lines, d, open_visit_bill, visit_has_line
+from app.services.tariff import DEFAULT_SAC
 
 
 class LabPricingError(Exception):
@@ -24,108 +26,76 @@ async def create_lab_invoice_if_needed(
     patient_id: uuid.UUID | None,
     current_user: dict,
 ) -> Invoice | None:
-    """
-    Create an invoice for a lab order if one doesn't already exist.
-    
-    - Check if invoice already exists for this lab_order_id (via unique constraint)
-    - Extract test prices from JSONB tests array (snapshotted at order time)
-    - Create line items with test names and prices
-    - Set source="lab" for tracking
-    - Return existing or newly created invoice
-    - Idempotent: safe to call multiple times on same lab order
-    
-    Args:
-        session: AsyncSession
-        lab_order_id: UUID of the lab order
-        visit_id: UUID of the visit
-        tests: JSONB array of test objects with price field
-        patient_id: UUID of the patient
-        current_user: Current user context for audit trail
-    
-    Returns:
-        Invoice object if created/found, or None if skipped
-    """
-    # Check if invoice already exists for this lab order
-    existing = await session.scalar(
-        select(Invoice).where(Invoice.lab_order_id == lab_order_id)
-    )
-    if existing:
-        return existing
-    
-    # Get patient for UHID
-    patient = await session.get(Patient, patient_id) if patient_id else None
-    visit = await session.get(Visit, visit_id) if patient is None else None
-    uhid = patient.uhid if patient else visit.uhid if visit else None
-    if not uhid:
-        raise ValueError("Lab invoice requires a Visit or Patient with a UHID")
-    
-    # Extract test prices and create line items. A test dict with no "price"
-    # key at all means it was never snapshotted from the Lab Test Master
-    # (e.g. a legacy free-text order) — that is a data-contract error and
-    # must not silently become a zero charge. An explicit price of 0.0 (a
-    # genuinely free test in the master catalog) is valid and billed as such.
-    line_items = []
-    total_amount = 0.0
+    """A-14: add a verified lab order's tests to the visit's consolidated bill, once.
 
+    Returns the visit bill the lines are on. Idempotent: the visit row is locked while the bill is found or
+    created, and an order whose lines are already on a live invoice of the visit (including a legacy per-order
+    lab invoice) is not billed again. Prices are the ones snapshotted at order time (A-13 tariff); the GST rate
+    and SAC come from the test's tariff service.
+    """
+    legacy = await session.scalar(select(Invoice).where(
+        Invoice.lab_order_id == lab_order_id, Invoice.status.not_in(("cancelled", "refunded"))))
+    if legacy is not None:
+        return legacy
+
+    visit = await session.get(Visit, visit_id)
+    patient = await session.get(Patient, patient_id) if patient_id else None
+    uhid = patient.uhid if patient else visit.uhid if visit else None
+    if visit is None or not uhid:
+        raise ValueError("Lab invoice requires a Visit or Patient with a UHID")
+
+    # A test dict with no "price" key at all means it was never snapshotted from the Lab Test Master (e.g. a
+    # legacy free-text order): a data-contract error that must not silently become a zero charge. An explicit
+    # price of 0.0 (a genuinely free test) is valid and billed as such.
     for test in tests:
         if "price" not in test:
             raise LabPricingError(
                 f"Lab test '{test.get('test_name') or test.get('test') or test.get('test_code') or 'unknown'}' "
                 "has no server-snapshotted price and cannot be billed."
             )
-        test_price = float(test["price"])
+
+    bill = await open_visit_bill(session, visit, uhid=uhid)  # locks the visit row
+    if await visit_has_line(session, visit_id, "lab", f"{lab_order_id}:"):
+        return bill
+
+    lines: list[LineInput] = []
+    for n, test in enumerate(tests, start=1):
         test_name = test.get("test_name") or test.get("test", "Lab Test")
         test_code = test.get("test_code", "")
-        
-        line_items.append({
-            "description": f"{test_code}: {test_name}" if test_code else f"Lab Test: {test_name}",
-            "test_id": str(test.get("test_id")) if test.get("test_id") else None,
-            "test_code": test_code,
-            "amount": test_price,
-        })
-        total_amount += test_price
-    
-    # Create invoice with lab charges
-    invoice = Invoice(
-        id=uuid.uuid4(),
+        service = None
+        if test.get("test_id"):
+            try:
+                service = await session.scalar(select(Service).where(Service.lab_test_id == uuid.UUID(str(test["test_id"]))))
+            except ValueError:
+                service = None
+        lines.append(LineInput(
+            description=f"{test_code}: {test_name}" if test_code else f"Lab Test: {test_name}",
+            rate=d(test["price"]),
+            gst_rate=d(service.gst_rate) if service else d(0),
+            hsn_sac=service.sac_hsn if service else DEFAULT_SAC,
+            service_id=service.id if service else None,
+            source="lab",
+            source_ref=f"{lab_order_id}:{n}",
+            details={"lab_order_id": str(lab_order_id), "test_id": str(test.get("test_id")) if test.get("test_id") else None,
+                     "test_code": test_code},
+        ))
+    added = await add_lines(session, bill, lines) if lines else []
+    record_audit(
+        session,
+        current_user=current_user,
+        action="UPDATE",
+        resource_type="invoice",
+        resource_id=bill.id,
+        patient_id=patient_id,
         visit_id=visit_id,
-        uhid=uhid,
-        lab_order_id=lab_order_id,
-        source="lab",
-        line_items=line_items,
-        subtotal=total_amount,
-        discount=0.0,
-        tax=0.0,
-        total=total_amount,
-        status="pending",
+        new_value={
+            "lab_order_id": str(lab_order_id),
+            "lines_added": len(added),
+            "lab_amount": str(sum((line.total for line in added), d(0))),
+            "total": str(bill.total),
+            "status": bill.status,
+            "source": bill.source,
+        },
     )
-    
-    try:
-        async with session.begin_nested():
-            session.add(invoice)
-            record_audit(
-                session,
-                current_user=current_user,
-                action="CREATE",
-                resource_type="invoice",
-                resource_id=invoice.id,
-                patient_id=patient_id,
-                visit_id=visit_id,
-                new_value={
-                    "lab_order_id": str(lab_order_id),
-                    "line_items": line_items,
-                    "subtotal": total_amount,
-                    "total": total_amount,
-                    "status": invoice.status,
-                    "source": "lab",
-                },
-            )
-            await session.flush()
-        return invoice
-    except IntegrityError:
-        existing = await session.scalar(
-            select(Invoice).where(Invoice.lab_order_id == lab_order_id)
-        )
-        if existing is None:
-            raise
-        return existing
+    await session.flush()
+    return bill

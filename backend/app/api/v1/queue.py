@@ -26,13 +26,13 @@ from app.db.engine import get_session
 from app.models.tenant.appointment import Appointment
 from app.models.tenant.department import Department
 from app.models.tenant.doctor import Doctor
-from app.models.tenant.invoice import Invoice
 from app.models.tenant.patient import Patient
 from app.models.tenant.queue_token import QueueToken
 from app.models.tenant.visit import Visit, VisitStatus
 from app.schemas.queue import CancelTokenRequest, QueueTokenCreate, QueueTokenRead, QueueTokenStatusUpdate, QueueTokenUpdate
 from app.schemas.queue_summary import QueueStageSummary, QueueSummaryRead
 from app.services.audit_service import record_audit
+from app.services.invoice_lines import registration_bill
 from app.services.queue_sla import queue_stage_summary
 from app.services.appointment_status import actor_id, can_transition, set_status
 from app.services.facility_service import default_facility
@@ -183,7 +183,6 @@ async def issue_token(
     fee = (await tariff.consultation_fee(session, doctor, rate_plan_id=visit_rate_plan_id,
                                          facility_id=visit_facility_id, on=await tariff.tenant_today(session))
            if doctor else Decimal("0"))
-    consultation_fee = float(fee)  # invoice JSON line items stay float until A-14
     needs_payment = fee > 0 and not payload.waive_fee
 
     # Canonical OPD lifecycle — not billing state.
@@ -228,43 +227,9 @@ async def issue_token(
             "queue_type": token.queue_type,
         })
 
-    # Auto-create Invoice with consultation fee line item
-    invoice = None
-    if needs_payment:
-        invoice = Invoice(
-            id=uuid.uuid4(),
-            visit_id=visit.id,
-            uhid=patient.uhid,
-            line_items=[{"description": f"Consultation Fee — Dr. {doctor.full_name}", "amount": consultation_fee}],
-            subtotal=consultation_fee,
-            discount=0.0,
-            tax=0.0,
-            total=consultation_fee,
-            status="draft",
-        )
-        session.add(invoice)
-        visit.billing_started_at = now  # billing timestamps live on the visit (TAT), not the invoice
-    elif payload.waive_fee and consultation_fee > 0:
-        # Follow-up within 7 days — create a ₹0 paid invoice for record-keeping
-        invoice = Invoice(
-            id=uuid.uuid4(),
-            visit_id=visit.id,
-            uhid=patient.uhid,
-            line_items=[{
-                "description": f"Follow-up Consultation — Dr. {doctor.full_name} (fee waived)",
-                "amount": 0.0,
-            }],
-            subtotal=0.0,
-            discount=consultation_fee,  # shows the waived amount as a discount
-            tax=0.0,
-            total=0.0,
-            status="paid",
-            payment_method="follow_up",
-            paid_at=now,
-        )
-        session.add(invoice)
-        visit.billing_started_at = now
-        visit.billing_completed_at = now
+    # A-14: open the visit's consolidated bill with the consultation line (or a ₹0 paid bill for a waived follow-up)
+    invoice = await registration_bill(session, visit, doctor, fee, waive_fee=payload.waive_fee,
+                                      uhid=patient.uhid, now=now)
 
     await session.commit()
     await session.refresh(token)
@@ -288,7 +253,7 @@ async def issue_token(
     if invoice and needs_payment and rz_keys:
         razorpay_order = await asyncio.to_thread(
             create_razorpay_order,
-            amount_rupees=consultation_fee,
+            amount_rupees=float(invoice.balance),
             receipt=str(invoice.id)[:40],
             key_id=rz_keys.key_id,
             key_secret=rz_keys.key_secret,
@@ -307,8 +272,8 @@ async def issue_token(
             "razorpay_key_id": rz_keys.key_id,
             "razorpay_order_id": invoice.razorpay_order_id,
             "invoice_id": str(invoice.id),
-            "amount": int(consultation_fee * 100),  # paise
-            "amount_display": f"₹{consultation_fee:.0f}",
+            "amount": int(Decimal(str(invoice.balance)) * 100),  # paise
+            "amount_display": f"₹{invoice.balance:.0f}",
             "patient_name": f"{patient.first_name} {patient.last_name}",
             "uhid": patient.uhid,
             "description": f"Consultation Fee — Dr. {doctor.full_name}" if doctor else "Consultation Fee",

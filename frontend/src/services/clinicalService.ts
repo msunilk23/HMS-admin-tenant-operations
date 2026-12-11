@@ -29,9 +29,9 @@ export interface PrescriptionCreate {
 
 export interface InvoiceCreate {
   visit_id: string
-  line_items?: { description: string; amount: number }[]
+  /** Added to the visit's open bill. GST comes from the tariff service or ``gst_rate`` (default 0). */
+  line_items?: { description?: string; amount?: number; service_id?: string; qty?: number; gst_rate?: number }[]
   discount?: number
-  tax?: number
 }
 
 export const prescriptionService = {
@@ -54,6 +54,12 @@ export const billingService = {
 
   getByVisit: (visitId: string) =>
     apiClient.get<Invoice>(`/billing/visit/${visitId}`).then(r => r.data),
+
+  /** The visit's open consolidated bill, or null when it has none yet. */
+  getOpenBill: (visitId: string) =>
+    apiClient.get<Invoice>(`/billing/visit/${visitId}`)
+      .then(r => (r.data.source === 'visit' && !['cancelled', 'refunded'].includes(r.data.status) ? r.data : null))
+      .catch(err => { if (err?.response?.status === 404) return null; throw err }),
 
   pay: (invoiceId: string, payment_method: string) =>
     apiClient.post<Invoice>(`/billing/${invoiceId}/pay`, { payment_method }).then(r => r.data),

@@ -32,7 +32,7 @@ from app.models.tenant.audit_log import AuditLog
 from app.models.tenant.doctor import Doctor
 from app.models.tenant.doctor_schedule import DoctorSchedule
 from app.models.tenant.doctor_schedule_exception import DoctorScheduleException
-from app.models.tenant.invoice import Invoice
+from app.models.tenant.invoice import Invoice, InvoiceLine
 from app.models.tenant.patient import Patient
 from app.models.tenant.tariff import RatePlan, Service, ServicePrice  # A-13
 from app.models.tenant.queue_token import QueueToken
@@ -57,7 +57,7 @@ _TABLES = [
     Visit.__table__,
     QueueToken.__table__,
     TokenCounter.__table__,
-    Invoice.__table__,
+    Invoice.__table__, InvoiceLine.__table__,
     AuditLog.__table__,
 ]
 

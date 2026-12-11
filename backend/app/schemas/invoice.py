@@ -2,12 +2,28 @@ import uuid
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
-from pydantic import BaseModel, field_validator
+from decimal import Decimal
+
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 class LineItem(BaseModel):
-    description: str
-    amount: float
+    """A charge for ``POST /billing``: a tariff ``service_id`` or a free-text description with an amount."""
+    description: Optional[str] = None
+    amount: Decimal = Decimal("0")          # legacy: the unit rate when ``rate`` is not given
+    service_id: Optional[uuid.UUID] = None
+    qty: Decimal = Field(default=Decimal("1"), gt=0)
+    rate: Optional[Decimal] = Field(default=None, ge=0)
+    gst_rate: Optional[Decimal] = Field(default=None, ge=0, le=100)  # ignored when service_id is given
+    hsn_sac: Optional[str] = Field(default=None, max_length=20)
+
+    @model_validator(mode="after")
+    def _described(self):
+        if self.service_id is None and not (self.description or "").strip():
+            raise ValueError("A line needs a service_id or a description")
+        if self.amount < 0:
+            raise ValueError("amount cannot be negative")
+        return self
 
 
 class PharmacyLineItem(BaseModel):
@@ -89,3 +105,59 @@ class InvoiceRead(BaseModel):
     created_at: datetime
 
     model_config = {"from_attributes": True}
+
+
+class InvoiceLineRead(BaseModel):
+    id: uuid.UUID
+    invoice_id: uuid.UUID
+    line_no: int
+    source: str
+    source_ref: Optional[str] = None
+    service_id: Optional[uuid.UUID] = None
+    description: str
+    hsn_sac: Optional[str] = None
+    qty: Decimal
+    rate: Decimal
+    discount: Decimal
+    taxable_value: Decimal
+    gst_rate: Decimal
+    cgst: Decimal
+    sgst: Decimal
+    igst: Decimal
+    total: Decimal
+    tax_inclusive: bool
+    details: Optional[Dict[str, Any]] = None
+
+    model_config = {"from_attributes": True}
+
+
+class GstSummaryRow(BaseModel):
+    gst_rate: Decimal
+    taxable_value: Decimal
+    cgst: Decimal
+    sgst: Decimal
+    igst: Decimal
+
+
+class StatementInvoice(BaseModel):
+    id: uuid.UUID
+    source: Optional[str] = None
+    status: str
+    receipt_number: Optional[str] = None
+    total: Decimal
+    paid_amount: Decimal
+    balance: Decimal
+    lines: List[InvoiceLineRead]
+
+
+class VisitStatement(BaseModel):
+    """A-14: every live charge of a visit (consolidated bill + pharmacy invoices)."""
+    visit_id: uuid.UUID
+    invoices: List[StatementInvoice]
+    subtotal: Decimal
+    discount: Decimal
+    tax: Decimal
+    total: Decimal
+    paid_amount: Decimal
+    balance: Decimal
+    gst_summary: List[GstSummaryRow]

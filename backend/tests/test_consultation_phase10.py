@@ -25,7 +25,7 @@ from app.models.tenant.consultation import Consultation
 from app.models.tenant.document import DocumentVersion, DocumentVersionCounter
 from app.models.tenant.document_request import PrescriptionDocumentRequest
 from app.models.tenant.doctor import Doctor
-from app.models.tenant.invoice import Invoice
+from app.models.tenant.invoice import Invoice, InvoiceLine
 from app.models.tenant.lab_order import LabOrder
 from app.models.tenant.patient import Patient
 from app.models.tenant.patient_route import PatientRoute, PatientRouteConfiguration, PatientRouteEvent, PatientRouteStep
@@ -48,7 +48,7 @@ _TABLES = [
     Prescription.__table__,
     PrescriptionItem.__table__,
     LabOrder.__table__,
-    Invoice.__table__,
+    Invoice.__table__, InvoiceLine.__table__,
     QueueToken.__table__,
     PatientRouteConfiguration.__table__,
     PatientRoute.__table__,

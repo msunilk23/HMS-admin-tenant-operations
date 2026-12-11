@@ -3,7 +3,7 @@
  *
  * Route: /billing?visitId=<uuid>
  * - Shows consultation + prescription details
- * - Builds invoice with line items
+ * - Adds charges to the visit's one open bill (A-14); GST is computed per line on the server
  * - Processes payment (cash / UPI / card / insurance)
  * - Closes the visit
  */
@@ -39,7 +39,6 @@ export default function BillingPage() {
   ])
   const [consultationFeeFixed, setConsultationFeeFixed] = useState(false)
   const [discount, setDiscount] = useState('0')
-  const [tax, setTax] = useState('0')
   const [paymentMethod, setPaymentMethod] = useState('cash')
   const [invoice, setInvoice] = useState<Invoice | null>(null)
   const [step, setStep] = useState<'build' | 'confirm' | 'paid'>('build')
@@ -56,6 +55,15 @@ export default function BillingPage() {
     enabled: !!visitId && !!invoiceSource,
   })
 
+  // A-14: one open bill per visit. New charges are added to it, so do not pre-fill a consultation fee it already has.
+  const { data: openBill } = useQuery({
+    queryKey: ['billing', 'open', visitId],
+    queryFn: () => billingService.getOpenBill(visitId),
+    enabled: !!visitId && !invoiceSource,
+    retry: false,
+  })
+  const billHasConsultation = !!openBill?.line_items?.some(li => li.source === 'consultation')
+
   useEffect(() => {
     if (!invoiceSource || invoice) return
     const existingInvoice = visitInvoices?.find(item => item.source === invoiceSource)
@@ -66,16 +74,21 @@ export default function BillingPage() {
 
   // Auto-fill consultation fee from doctor's settings on first load
   useEffect(() => {
+    if (billHasConsultation && !consultationFeeFixed) {
+      setLineItems([{ description: '', amount: '' }])
+      setConsultationFeeFixed(true)
+      return
+    }
+    if (openBill === undefined && !invoiceSource) return
     if (visit?.doctor_consultation_fee != null && !consultationFeeFixed) {
       setLineItems([{ description: `Consultation Fee — ${visit.doctor_name ?? 'Doctor'}`, amount: String(visit.doctor_consultation_fee) }])
       setConsultationFeeFixed(true)
     }
-  }, [visit, consultationFeeFixed])
+  }, [visit, consultationFeeFixed, openBill, billHasConsultation, invoiceSource])
 
   const subtotal = lineItems.reduce((sum, item) => sum + (parseFloat(item.amount) || 0), 0)
   const discountAmt = parseFloat(discount) || 0
-  const taxAmt = parseFloat(tax) || 0
-  const total = Math.max(subtotal - discountAmt + taxAmt, 0)
+  const total = Math.max(subtotal - discountAmt, 0)
 
   const { mutate: createInvoice, isPending: creating } = useMutation({
     mutationFn: () => billingService.createInvoice({
@@ -84,7 +97,6 @@ export default function BillingPage() {
         .filter(li => li.description && li.amount)
         .map(li => ({ description: li.description, amount: parseFloat(li.amount) })),
       discount: discountAmt,
-      tax: taxAmt,
     }),
     onSuccess: (inv) => {
       setInvoice(inv)
@@ -181,6 +193,24 @@ export default function BillingPage() {
       {/* Building invoice */}
       {step === 'build' && (
         <>
+          {openBill && (
+            <div className="bg-white rounded-xl border border-gray-200 p-5 space-y-2">
+              <div className="flex items-center justify-between">
+                <h2 className="text-sm font-semibold text-gray-700">Already on this visit&apos;s bill</h2>
+                <span className="text-xs text-gray-500 capitalize">{openBill.status.replace('_', ' ')}</span>
+              </div>
+              {openBill.line_items?.map((li, i) => (
+                <SumRow key={i} label={li.description} value={`₹${Number(li.amount).toFixed(2)}`} />
+              ))}
+              <SumRow label="Paid" value={`₹${Number(openBill.paid_amount).toFixed(2)}`} />
+              {Number(openBill.balance) > 0 && (
+                <button onClick={() => { setInvoice(openBill); setStep('confirm') }}
+                  className="text-xs text-primary hover:underline font-medium">
+                  Collect balance ₹{Number(openBill.balance).toFixed(2)} without adding charges
+                </button>
+              )}
+            </div>
+          )}
           <div className="bg-white rounded-xl border border-gray-200 overflow-hidden">
             <div className="px-5 py-3 bg-gray-50 border-b border-gray-200 flex items-center justify-between">
               <h2 className="text-sm font-semibold text-gray-700">Invoice Line Items</h2>
@@ -189,7 +219,7 @@ export default function BillingPage() {
 
             <div className="divide-y divide-gray-100">
               {lineItems.map((row, i) => {
-                const isFixedFee = i === 0 && consultationFeeFixed
+                const isFixedFee = i === 0 && consultationFeeFixed && !billHasConsultation
                 return (
                   <div key={i} className={`flex items-center gap-3 px-5 py-3 ${isFixedFee ? 'bg-blue-50/50' : ''}`}>
                     <input
@@ -233,11 +263,7 @@ export default function BillingPage() {
                 <input value={discount} onChange={e => setDiscount(e.target.value)} type="number" min="0"
                   className="w-28 text-right border border-gray-300 rounded-lg px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-primary/30" />
               </div>
-              <div className="flex items-center justify-between">
-                <label className="text-sm text-gray-500">Tax (₹)</label>
-                <input value={tax} onChange={e => setTax(e.target.value)} type="number" min="0"
-                  className="w-28 text-right border border-gray-300 rounded-lg px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-primary/30" />
-              </div>
+              <p className="text-xs text-gray-400">GST is worked out per line from the service tariff when the charges are added.</p>
               <div className="flex items-center justify-between pt-2 border-t border-gray-200">
                 <span className="font-semibold text-gray-900">Total</span>
                 <span className="text-xl font-bold text-primary">₹{total.toFixed(2)}</span>
@@ -266,11 +292,15 @@ export default function BillingPage() {
               ))}
             </div>
             <div className="pt-2 border-t border-gray-100 space-y-1">
-              <SumRow label="Discount" value={`-₹${invoice.discount.toFixed(2)}`} />
-              <SumRow label="Tax" value={`₹${invoice.tax.toFixed(2)}`} />
+              <SumRow label="Discount" value={`-₹${Number(invoice.discount).toFixed(2)}`} />
+              <SumRow label="GST" value={`₹${Number(invoice.tax).toFixed(2)}`} />
+              <SumRow label="Bill total" value={`₹${Number(invoice.total).toFixed(2)}`} />
+              {Number(invoice.paid_amount) > 0 && (
+                <SumRow label="Paid so far" value={`-₹${Number(invoice.paid_amount).toFixed(2)}`} />
+              )}
               <div className="flex items-center justify-between pt-1">
-                <span className="font-bold text-gray-900">Total Due</span>
-                <span className="text-2xl font-black text-primary">₹{invoice.total.toFixed(2)}</span>
+                <span className="font-bold text-gray-900">Balance Due</span>
+                <span className="text-2xl font-black text-primary">₹{Number(invoice.balance ?? invoice.total).toFixed(2)}</span>
               </div>
             </div>
           </div>
@@ -326,7 +356,7 @@ export default function BillingPage() {
             </button>
             <button onClick={() => processPayment()} disabled={paying}
               className="flex-1 bg-green-600 text-white py-2.5 rounded-lg text-sm font-medium hover:bg-green-700 disabled:opacity-60">
-              {paying ? 'Processing…' : `Confirm Payment — ₹${invoice.total.toFixed(2)}`}
+              {paying ? 'Processing…' : `Confirm Payment — ₹${Number(invoice.balance ?? invoice.total).toFixed(2)}`}
             </button>
           </div>
         </div>

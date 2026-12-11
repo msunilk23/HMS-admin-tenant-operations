@@ -25,7 +25,7 @@ from app.models.tenant.audit_log import AuditLog
 from app.models.tenant.appointment import Appointment
 from app.models.tenant.department import Department
 from app.models.tenant.doctor import Doctor
-from app.models.tenant.invoice import Invoice
+from app.models.tenant.invoice import Invoice, InvoiceLine
 from app.models.tenant.document import DOCUMENT_TYPE_INVOICE, DocumentVersion, DocumentVersionCounter
 from app.models.tenant.patient import Patient
 from app.models.tenant.visit import Visit
@@ -43,7 +43,7 @@ _TABLES = [
     Patient.__table__,
     Appointment.__table__,
     Visit.__table__,
-    Invoice.__table__,
+    Invoice.__table__, InvoiceLine.__table__,
     DocumentVersion.__table__,
     DocumentVersionCounter.__table__,
     AuditLog.__table__,

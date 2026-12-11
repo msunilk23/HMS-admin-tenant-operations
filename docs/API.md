@@ -133,6 +133,43 @@ Where prices are read:
   a new default-plan, all-facility price from that day; earlier periods are kept. The legacy columns remain and
   are still returned, but billing reads the tariff.
 
+## Consolidated visit bill and GST lines (A-14)
+
+Every invoice has lines in `invoice_lines` with a GST breakup; `invoices.line_items` (JSON) is now a read-only
+mirror of those lines for older clients (each entry adds `source`, `qty`, `rate`, `discount`, `taxable_value`,
+`gst_rate`, `cgst`, `sgst`, `igst`, `hsn_sac`, `total`; `amount` = line total).
+
+- **One open bill per visit** (`source = "visit"`): consultation, lab and procedure charges. Registration and
+  check-in open it with the consultation line (a waived follow-up records the fee as a full discount and the ₹0
+  bill as `paid`); lab verification adds the order's tests once; `POST /api/v1/billing` adds charges to it.
+  At most one live (not cancelled/refunded) visit bill exists per visit (database-enforced). Adding a charge to a
+  paid bill reopens it: `partially_paid` (or `pending` when nothing was paid) for the balance.
+- **Pharmacy** dispenses keep their own invoice (`source = "pharmacy_dispense"`), because payment authorises the
+  dispense; their lines are tax-inclusive at MRP. Retail sales without a visit are unchanged.
+- **Line arithmetic**: tax-exclusive (tariff services): taxable = qty × rate − discount, CGST = SGST =
+  round(taxable × GST% / 2) (IGST for an inter-state line). Tax-inclusive (MRP): the patient pays qty × MRP; the
+  tax is carved out and any rounding paisa stays in the taxable value. Rounding is half-up to the paisa per line;
+  header `subtotal` = Σ(taxable + discount), `discount` = Σ discount, `tax` = Σ GST, `total` = Σ line totals, so
+  `total = subtotal − discount + tax` always holds.
+- **Payments**: every path (counter, Razorpay webhook, Razorpay sync, nurse desk "admit", pharmacy Razorpay verify)
+  records a `payments` row and adds to `paid_amount`. A Razorpay webhook payment must be positive and no more than
+  the balance (it may be less than the total of a bill that gained charges after its order was created). POS
+  requests and orders are for the balance.
+
+Endpoints:
+
+- `POST /api/v1/billing` — `{visit_id, line_items: [{service_id? | description, amount (unit rate, legacy),
+  rate?, qty?, gst_rate?, hsn_sac?}], discount?}`. A `service_id` line takes the service's name, SAC and GST rate.
+  A bill-level `discount` is spread over the new lines (to the paisa) before GST. A non-zero `tax` is refused (422):
+  GST comes from the lines. Returns the visit bill (201). No longer 409 when a draft exists: the charges are added.
+- `GET /api/v1/billing/visit/{visit_id}` — the live visit bill when there is one, else the latest invoice.
+- `GET /api/v1/billing/visit/{visit_id}/statement` — every live invoice of the visit with its lines, totals,
+  paid, balance and a GST summary by rate.
+- `GET /api/v1/billing/{invoice_id}/lines` — the invoice's lines.
+- Invoice PDF (`POST /api/v1/billing/{id}/documents/finalize`) prints HSN/SAC, qty, rate, discount, taxable value,
+  GST %, CGST, SGST, IGST and amount per line, and a GST summary by rate. Documents finalized before A-14 are
+  unchanged.
+
 ## Public and field APIs (A-08)
 
 Three route groups, each accepting only its own kind of bearer token (the middleware answers `403` for the wrong

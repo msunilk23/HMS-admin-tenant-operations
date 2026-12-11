@@ -173,6 +173,7 @@ async def test_invoice_paid_event_only_when_payment_completes_invoice():
 def _billing_session(invoice):
     session = _fake_session()
     session.get = AsyncMock(return_value=invoice)
+    session.scalar = AsyncMock(return_value=None)  # A-14: no earlier payment with this transaction reference
     session.commit = AsyncMock()
     session.refresh = AsyncMock()
     return session

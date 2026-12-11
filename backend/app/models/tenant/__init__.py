@@ -10,7 +10,7 @@ from app.models.tenant.prescription import Prescription, PrescriptionItem
 from app.models.tenant.lab_order import LabOrder, LabResult
 from app.models.tenant.lab_test_master import LabTestMaster
 from app.models.tenant.pharmacy_queue import PharmacyQueue
-from app.models.tenant.invoice import Invoice, Payment, Refund
+from app.models.tenant.invoice import Invoice, InvoiceLine, Payment, Refund
 from app.models.tenant.document import DocumentVersion, DocumentVersionCounter
 from app.models.tenant.document_request import PrescriptionDocumentRequest
 from app.models.tenant.patient_route import PatientRoute, PatientRouteConfiguration, PatientRouteEvent, PatientRouteStep
@@ -83,6 +83,7 @@ __all__ = [
     "PatientRouteEvent",
     "PatientRouteStep",
     "Payment",
+    "InvoiceLine",
     "Refund",
     "Feedback",
     "NurseRoster",

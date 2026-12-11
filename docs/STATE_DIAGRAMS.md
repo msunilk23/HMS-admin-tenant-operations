@@ -67,6 +67,26 @@ flowchart LR
 
 Pharmacy, lab, billing, feedback, and TAT state never replace the canonical Visit status. Completed clinical documentation requires controlled amendment. Payment webhooks are signature-verified and idempotent. Feedback is unique per visit.
 
+### Visit bill (A-14)
+
+```mermaid
+stateDiagram-v2
+    [*] --> draft: registration / check-in / first charge
+    [*] --> paid: waived follow-up (₹0)
+    draft --> partially_paid: payment < balance
+    draft --> paid: payment = balance
+    pending --> partially_paid: payment < balance
+    pending --> paid: payment = balance
+    partially_paid --> paid: payment = balance
+    paid --> partially_paid: charge added (lab, procedure) after a payment
+    paid --> pending: charge added to a ₹0 paid bill
+    draft --> cancelled
+    pending --> cancelled
+    paid --> refunded
+```
+
+One live visit bill per visit; after `cancelled`/`refunded` the next charge opens a new one.
+
 ---
 
 ## Pharmacy fulfillment state

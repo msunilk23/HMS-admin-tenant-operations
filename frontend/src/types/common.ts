@@ -244,9 +244,18 @@ export interface Prescription {
 
 export interface InvoiceLineItem {
   description: string
-  quantity: number
-  unit_price: number
   amount: number
+  source?: string
+  hsn_sac?: string | null
+  qty?: number
+  rate?: number
+  discount?: number
+  taxable_value?: number
+  gst_rate?: number
+  cgst?: number
+  sgst?: number
+  igst?: number
+  total?: number
 }
 
 export interface PatientHistoryLabOrder {
